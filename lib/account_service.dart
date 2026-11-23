@@ -111,4 +111,32 @@ class AccountService {
   }
 
   Future<void> signOut() => auth.signOut();
+
+  Future<Map<String, dynamic>?> getProfile() async {
+    final user = auth.currentUser;
+    if (user == null) return null;
+    final snapshot = await firestore.collection('users').doc(user.uid).get();
+    return snapshot.data();
+  }
+
+  Future<void> updateProfile({required String fullName}) async {
+    final user = auth.currentUser;
+    if (user == null) throw FirebaseAuthException(code: 'no-user');
+    await user.updateDisplayName(fullName);
+    await firestore.collection('users').doc(user.uid).update({
+      'fullName': fullName,
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+  }
+
+  Future<String> updatePhotoUrl(String photoUrl) async {
+    final user = auth.currentUser;
+    if (user == null) throw FirebaseAuthException(code: 'no-user');
+    await user.updatePhotoURL(photoUrl);
+    await firestore.collection('users').doc(user.uid).update({
+      'photoUrl': photoUrl,
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+    return photoUrl;
+  }
 }

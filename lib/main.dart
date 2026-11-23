@@ -3,8 +3,11 @@ import 'dart:math';
 
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'account_service.dart';
@@ -559,8 +562,8 @@ class _AdminDashboard extends StatelessWidget {
         .toList();
     final kg = delivered.fold<double>(
       0,
-      (sum, operation) =>
-          sum +
+      (total, operation) =>
+          total +
           (offers
                   .where((offer) => offer.id == operation.offerId)
                   .firstOrNull
@@ -811,8 +814,8 @@ class _IndicatorsPage extends StatelessWidget {
         .toList();
     final kg = delivered.fold<double>(
       0,
-      (sum, operation) =>
-          sum +
+      (total, operation) =>
+          total +
           (offers
                   .where((offer) => offer.id == operation.offerId)
                   .firstOrNull
@@ -1045,7 +1048,7 @@ class MobileShell extends StatelessWidget {
           onDeliver: onDeliver,
         ),
         AidPage(requests: aidRequests, onCreate: onAddAidRequest),
-        ProfilePage(onReset: onReset, onLogout: onLogout),
+        ProfilePage(onReset: onReset, onLogout: onLogout, roleLabel: 'Cliente'),
       ]);
       destinations.addAll(const [
         NavigationDestination(
@@ -1084,7 +1087,11 @@ class MobileShell extends StatelessWidget {
           offers: offers,
           onDeliver: onDeliver,
         ),
-        ProfilePage(onReset: onReset, onLogout: onLogout),
+        ProfilePage(
+          onReset: onReset,
+          onLogout: onLogout,
+          roleLabel: 'Comercio',
+        ),
       ]);
       destinations.addAll(const [
         NavigationDestination(
@@ -1129,7 +1136,11 @@ class MobileShell extends StatelessWidget {
           onDeliver: onDeliver,
         ),
         BankAidPage(requests: aidRequests),
-        ProfilePage(onReset: onReset, onLogout: onLogout),
+        ProfilePage(
+          onReset: onReset,
+          onLogout: onLogout,
+          roleLabel: 'Banco de alimentos',
+        ),
       ]);
       destinations.addAll(const [
         NavigationDestination(
@@ -1640,7 +1651,7 @@ class BankInventoryPage extends StatelessWidget {
   Widget build(BuildContext context) {
     final available = inventory.fold<double>(
       0,
-      (sum, lot) => sum + lot.remaining,
+      (total, lot) => total + lot.remaining,
     );
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -2356,36 +2367,234 @@ class WithdrawalsPage extends StatelessWidget {
   }
 }
 
-class ProfilePage extends StatelessWidget {
-  const ProfilePage({super.key, required this.onReset, required this.onLogout});
+class ProfilePage extends StatefulWidget {
+  const ProfilePage({
+    super.key,
+    required this.onReset,
+    required this.onLogout,
+    this.roleLabel = 'Usuario',
+  });
+
   final VoidCallback onReset;
   final VoidCallback onLogout;
+  final String roleLabel;
+
+  @override
+  State<ProfilePage> createState() => _ProfilePageState();
+}
+
+class _ProfilePageState extends State<ProfilePage> {
+  bool loading = true;
+  String fullName = '';
+  String email = '';
+  String role = '';
+  String photoUrl = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _loadProfile();
+  }
+
+  Future<void> _loadProfile() async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) {
+      setState(() {
+        fullName = 'Perfil de demostración';
+        role = widget.roleLabel;
+        loading = false;
+      });
+      return;
+    }
+
+    final snapshot = await FirebaseFirestore.instance
+        .collection('users')
+        .doc(user.uid)
+        .get();
+    final data = snapshot.data();
+    if (!mounted) return;
+    setState(() {
+      fullName = (data?['fullName'] as String?)?.trim().isNotEmpty == true
+          ? (data!['fullName'] as String).trim()
+          : (user.displayName?.trim().isNotEmpty == true
+                ? user.displayName!.trim()
+                : 'Usuario Ágape');
+      email = (data?['email'] as String?) ?? user.email ?? '';
+      role = switch (data?['role'] as String?) {
+        'cliente' => 'Cliente',
+        'restaurante' => 'Restaurante',
+        'banco' => 'Banco de alimentos',
+        'moderador' => 'Moderador',
+        'admin' => 'Administrador',
+        _ => 'Usuario',
+      };
+      photoUrl = (data?['photoUrl'] as String?) ?? user.photoURL ?? '';
+      loading = false;
+    });
+  }
+
+  String get _initials {
+    final words = fullName
+        .trim()
+        .split(RegExp(r'\s+'))
+        .where((word) => word.isNotEmpty)
+        .toList();
+    if (words.isEmpty) return 'UA';
+    if (words.length == 1) return words.first.substring(0, 1).toUpperCase();
+    return '${words.first.substring(0, 1)}${words.last.substring(0, 1)}'
+        .toUpperCase();
+  }
+
+  Future<void> _pickAndUploadPhoto() async {
+    final picker = ImagePicker();
+    final image = await picker.pickImage(
+      source: ImageSource.gallery,
+      maxWidth: 1200,
+      imageQuality: 82,
+    );
+    if (image == null) return;
+
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) return;
+
+    try {
+      final bytes = await image.readAsBytes();
+      final reference = FirebaseStorage.instance
+          .ref()
+          .child('profile_photos')
+          .child('${user.uid}.jpg');
+      await reference.putData(
+        bytes,
+        SettableMetadata(contentType: image.mimeType ?? 'image/jpeg'),
+      );
+      final url = await reference.getDownloadURL();
+      await AccountService().updatePhotoUrl(url);
+      if (!mounted) return;
+      setState(() => photoUrl = url);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Foto de perfil actualizada.')),
+      );
+    } on FirebaseException catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(error.message ?? 'No se pudo subir la fotografía.'),
+        ),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('No se pudo subir la fotografía.')),
+      );
+    }
+  }
+
+  Future<void> _editName() async {
+    final controller = TextEditingController(text: fullName);
+    final result = await showDialog<String>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: const Text('Editar nombre'),
+        content: TextField(
+          controller: controller,
+          textCapitalization: TextCapitalization.words,
+          decoration: const InputDecoration(labelText: 'Nombre completo'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, controller.text.trim()),
+            child: const Text('Guardar'),
+          ),
+        ],
+      ),
+    );
+    if (result == null || result.isEmpty) return;
+
+    await AccountService().updateProfile(fullName: result);
+    if (!mounted) return;
+    setState(() => fullName = result);
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text('Nombre actualizado.')));
+  }
 
   @override
   Widget build(BuildContext context) {
+    if (loading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        const CircleAvatar(
-          radius: 38,
-          backgroundColor: lime,
-          child: Text(
-            'LD',
-            style: TextStyle(
-              color: green,
-              fontWeight: FontWeight.w900,
-              fontSize: 20,
+        Stack(
+          alignment: Alignment.bottomRight,
+          clipBehavior: Clip.none,
+          children: [
+            Center(
+              child: CircleAvatar(
+                radius: 48,
+                backgroundColor: lime,
+                backgroundImage: photoUrl.isNotEmpty
+                    ? NetworkImage(photoUrl)
+                    : null,
+                child: photoUrl.isEmpty
+                    ? Text(
+                        _initials,
+                        style: const TextStyle(
+                          color: green,
+                          fontWeight: FontWeight.w900,
+                          fontSize: 22,
+                        ),
+                      )
+                    : null,
+              ),
             ),
-          ),
+            Positioned(
+              right: MediaQuery.of(context).size.width / 2 - 66,
+              child: CircleAvatar(
+                radius: 18,
+                backgroundColor: green,
+                child: IconButton(
+                  tooltip: 'Cambiar fotografía',
+                  onPressed: _pickAndUploadPhoto,
+                  icon: const Icon(
+                    Icons.camera_alt_outlined,
+                    size: 18,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+            ),
+          ],
         ),
         const SizedBox(height: 12),
         Text(
-          'Lino Damián',
+          fullName,
           textAlign: TextAlign.center,
           style: Theme.of(context).textTheme.titleLarge,
         ),
-        const Text('Cliente', textAlign: TextAlign.center),
+        Text(role, textAlign: TextAlign.center),
+        const SizedBox(height: 4),
+        Text(
+          email,
+          textAlign: TextAlign.center,
+          style: const TextStyle(color: Colors.grey),
+        ),
         const SizedBox(height: 24),
+        ListTile(
+          tileColor: Colors.white,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
+          leading: const Icon(Icons.edit_outlined, color: green),
+          title: const Text('Editar nombre'),
+          onTap: _editName,
+        ),
+        const SizedBox(height: 10),
         ListTile(
           tileColor: Colors.white,
           shape: RoundedRectangleBorder(
@@ -2393,7 +2602,7 @@ class ProfilePage extends StatelessWidget {
           ),
           leading: const Icon(Icons.refresh, color: green),
           title: const Text('Reiniciar demostración'),
-          onTap: onReset,
+          onTap: widget.onReset,
         ),
         const SizedBox(height: 10),
         ListTile(
@@ -2403,7 +2612,7 @@ class ProfilePage extends StatelessWidget {
           ),
           leading: const Icon(Icons.logout, color: Colors.red),
           title: const Text('Cerrar sesión'),
-          onTap: onLogout,
+          onTap: widget.onLogout,
         ),
       ],
     );
