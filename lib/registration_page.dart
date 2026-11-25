@@ -35,7 +35,7 @@ class _RegistrationPageState extends State<RegistrationPage> {
   final _responsibleName = TextEditingController();
   final _responsiblePosition = TextEditingController();
 
-  PublicAccountRole role = PublicAccountRole.cliente;
+  PublicAccountRole role = PublicAccountRole.usuario;
   bool acceptedTerms = false;
   bool loading = false;
 
@@ -100,7 +100,7 @@ class _RegistrationPageState extends State<RegistrationPage> {
     setState(() => loading = true);
     try {
       final profile = switch (role) {
-        PublicAccountRole.cliente => {
+        PublicAccountRole.usuario => {
           'birthDate': _birthDate.text.trim(),
           'postalCode': _postalCode.text.trim(),
           'colony': _colony.text.trim(),
@@ -217,7 +217,7 @@ class _RegistrationPageState extends State<RegistrationPage> {
                 const SizedBox(height: 18),
                 _field(
                   _fullName,
-                  role == PublicAccountRole.cliente
+                  role == PublicAccountRole.usuario
                       ? 'Nombre y apellidos'
                       : 'Nombre completo del responsable',
                 ),
@@ -234,7 +234,7 @@ class _RegistrationPageState extends State<RegistrationPage> {
                 ),
                 _field(_password, 'Contraseña', obscure: true),
                 _field(_confirmPassword, 'Confirmar contraseña', obscure: true),
-                if (role == PublicAccountRole.cliente) ...[
+                if (role == PublicAccountRole.usuario) ...[
                   Padding(
                     padding: const EdgeInsets.only(bottom: 12),
                     child: TextFormField(
@@ -283,7 +283,7 @@ class _RegistrationPageState extends State<RegistrationPage> {
                     optional: true,
                   ),
                 ],
-                if (role != PublicAccountRole.cliente) ...[
+                if (role != PublicAccountRole.usuario) ...[
                   _field(_responsibleName, 'Nombre del responsable'),
                   _field(_responsiblePosition, 'Cargo del responsable'),
                   _field(

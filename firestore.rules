@@ -7,12 +7,24 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return signedIn() && request.auth.token.role == 'admin';
+      return signedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.role == 'admin';
     }
 
     function isModerator() {
       return signedIn() &&
+        request.auth.token.email_verified == true &&
         (request.auth.token.role == 'moderador' || isAdmin());
+    }
+
+    function activePublicAccount() {
+      return signedIn()
+        && request.auth.token.email_verified == true
+        && get(/databases/$(database)/documents/users/$(request.auth.uid))
+          .data.status == 'activo'
+        && get(/databases/$(database)/documents/users/$(request.auth.uid))
+          .data.role in ['usuario', 'cliente', 'restaurante', 'banco'];
     }
 
     match /users/{uid} {
@@ -21,7 +33,12 @@ service cloud.firestore {
       allow create: if signedIn()
         && request.auth.uid == uid
         && request.resource.data.uid == uid
-        && request.resource.data.role in ['cliente', 'restaurante', 'banco']
+        && request.resource.data.role in [
+          'usuario',
+          'cliente',
+          'restaurante',
+          'banco'
+        ]
         && request.resource.data.status in [
           'correo_no_verificado',
           'pendiente_revision'
@@ -30,7 +47,16 @@ service cloud.firestore {
       allow update: if signedIn()
         && request.auth.uid == uid
         && !request.resource.data.diff(resource.data).affectedKeys()
-          .hasAny(['uid', 'role', 'status', 'emailVerified']);
+          .hasAny([
+            'uid',
+            'role',
+            'status',
+            'emailVerified',
+            'reviewStatus',
+            'reviewedBy',
+            'reviewedAt',
+            'reviewReason'
+          ]);
 
       allow update: if signedIn()
         && request.auth.uid == uid
@@ -42,17 +68,189 @@ service cloud.firestore {
           (resource.data.role == 'cliente'
             && request.resource.data.status == 'activo')
           ||
+          (resource.data.role == 'usuario'
+            && request.resource.data.status == 'activo')
+          ||
           (resource.data.role in ['restaurante', 'banco']
             && request.resource.data.status == 'pendiente_revision')
         );
 
-      allow update: if isAdmin();
+      allow update: if isAdmin()
+        && resource.data.role in ['restaurante', 'banco']
+        && resource.data.status == 'pendiente_revision'
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly([
+            'status',
+            'reviewStatus',
+            'reviewedBy',
+            'reviewedAt',
+            'reviewReason',
+            'updatedAt'
+          ])
+        && request.resource.data.status in ['activo', 'rechazado']
+        && request.resource.data.reviewStatus
+          == (request.resource.data.status == 'activo'
+            ? 'aprobado'
+            : 'rechazado')
+        && request.resource.data.reviewedBy == request.auth.uid
+        && request.resource.data.reviewedAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.reviewReason is string
+        && request.resource.data.reviewReason.size() <= 1000
+        && (
+          request.resource.data.status == 'rechazado'
+          ? request.resource.data.reviewReason.size() > 0
+          : resource.data.emailVerified == true
+            && request.resource.data.reviewReason == ''
+        );
       allow delete: if isAdmin();
     }
 
     match /offers/{offerId} {
       allow read: if true;
-      allow create, update, delete: if isModerator();
+      allow create: if activePublicAccount()
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.publisherRole
+          == get(/databases/$(database)/documents/users/$(request.auth.uid))
+            .data.role
+        && request.resource.data.status in ['sale', 'donation']
+        && (
+          !(get(/databases/$(database)/documents/users/$(request.auth.uid))
+            .data.role in ['usuario', 'cliente', 'banco'])
+          || request.resource.data.status == 'donation'
+        )
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.category is string
+        && request.resource.data.units is string
+        && request.resource.data.allergens is string
+        && request.resource.data.storage is string
+        && request.resource.data.address is string
+        && request.resource.data.kg is number
+        && request.resource.data.kg > 0
+        && request.resource.data.price is number
+        && request.resource.data.original is number
+        && (
+          request.resource.data.status == 'donation'
+          || (
+            request.resource.data.price >= 0
+            && request.resource.data.original > request.resource.data.price
+          )
+        );
+
+      allow update: if isModerator()
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['status', 'updatedAt'])
+          && request.resource.data.status in [
+            'blocked',
+            'sale',
+            'donation',
+            'closed'
+          ]
+        || activePublicAccount()
+          && resource.data.ownerUid == request.auth.uid
+          && resource.data.status in ['sale', 'donation']
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['status', 'updatedAt'])
+          && request.resource.data.status == 'closed'
+        || activePublicAccount()
+          && resource.data.ownerUid != request.auth.uid
+          && resource.data.status in ['sale', 'donation']
+          && request.resource.data.status
+            == (resource.data.status == 'sale' ? 'reserved' : 'claimed')
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['status', 'reservedBy', 'operationId', 'updatedAt'])
+          && request.resource.data.reservedBy == request.auth.uid
+          && request.resource.data.operationId is string
+          && getAfter(
+            /databases/$(database)/documents/operations/$(request.resource.data.operationId)
+          ).data.offerId == offerId
+          && getAfter(
+            /databases/$(database)/documents/operations/$(request.resource.data.operationId)
+          ).data.requesterUid == request.auth.uid
+          && getAfter(
+            /databases/$(database)/documents/operations/$(request.resource.data.operationId)
+          ).data.publisherUid == resource.data.ownerUid
+          && getAfter(
+            /databases/$(database)/documents/operations/$(request.resource.data.operationId)
+          ).data.status == 'pending'
+        || activePublicAccount()
+          && resource.data.ownerUid == request.auth.uid
+          && resource.data.status in ['reserved', 'claimed']
+          && request.resource.data.status == 'delivered'
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['status', 'updatedAt'])
+          && getAfter(
+            /databases/$(database)/documents/operations/$(resource.data.operationId)
+          ).data.status == 'delivered';
+
+      allow delete: if isAdmin();
+    }
+
+    match /operations/{operationId} {
+      allow read: if isModerator()
+        || (signedIn()
+          && (
+            resource.data.requesterUid == request.auth.uid
+            || resource.data.publisherUid == request.auth.uid
+          ));
+
+      allow create: if activePublicAccount()
+        && request.resource.data.requesterUid == request.auth.uid
+        && request.resource.data.status == 'pending'
+        && request.resource.data.kind in ['sale', 'donation']
+        && request.resource.data.offerId is string
+        && request.resource.data.publisherUid is string
+        && request.resource.data.publisherUid != request.auth.uid
+        && getAfter(
+          /databases/$(database)/documents/offers/$(request.resource.data.offerId)
+        ).data.operationId == operationId
+        && getAfter(
+          /databases/$(database)/documents/offers/$(request.resource.data.offerId)
+        ).data.reservedBy == request.auth.uid
+        && getAfter(
+          /databases/$(database)/documents/offers/$(request.resource.data.offerId)
+        ).data.status
+          == (request.resource.data.kind == 'sale' ? 'reserved' : 'claimed')
+        && getAfter(
+          /databases/$(database)/documents/offers/$(request.resource.data.offerId)
+        ).data.ownerUid == request.resource.data.publisherUid;
+
+      allow update: if activePublicAccount()
+        && resource.data.publisherUid == request.auth.uid
+        && resource.data.status == 'pending'
+        && request.resource.data.status == 'delivered'
+        && request.resource.data.submittedCode == resource.data.code
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['status', 'submittedCode', 'updatedAt']);
+
+      allow delete: if isAdmin();
+    }
+
+    match /reports/{reportId} {
+      allow read: if isModerator();
+      allow create: if activePublicAccount()
+        && request.resource.data.reporterUid == request.auth.uid
+        && request.resource.data.status == 'pending'
+        && request.resource.data.reason is string
+        && request.resource.data.reason.size() > 0
+        && request.resource.data.evidence is string
+        && request.resource.data.evidence.size() > 0
+        && request.resource.data.offerId is string
+        && get(
+          /databases/$(database)/documents/offers/$(request.resource.data.offerId)
+        ).data.ownerUid != request.auth.uid;
+
+      allow update: if isModerator()
+        && resource.data.status == 'pending'
+        && request.resource.data.status == 'resolved'
+        && request.resource.data.resolvedBy == request.auth.uid
+        && request.resource.data.resolution is string
+        && request.resource.data.resolution.size() > 0
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['status', 'resolution', 'resolvedBy', 'updatedAt']);
+
+      allow delete: if isAdmin();
     }
 
     match /{document=**} {

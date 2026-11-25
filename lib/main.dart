@@ -1,4 +1,4 @@
-import 'dart:convert';
+import 'dart:async';
 import 'dart:math';
 
 import 'package:firebase_auth/firebase_auth.dart';
@@ -8,7 +8,6 @@ import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import 'account_service.dart';
 import 'firebase_options.dart';
@@ -28,12 +27,13 @@ const orange = Color(0xFFEE8D42);
 bool get mobilePreview =>
     !kIsWeb || Uri.base.queryParameters['mode'] == 'mobile';
 
-enum UserRole { cliente, comercio, banco, admin, moderador }
+enum UserRole { usuario, comercio, banco, admin, moderador }
 
 class Offer {
   final String id, name, merchant, category, units, allergens, storage, address;
-  final double kg, price, original, distance;
+  final double kg, price, original;
   final int categoryCode;
+  final String ownerUid;
   String status;
 
   Offer({
@@ -48,9 +48,9 @@ class Offer {
     required this.kg,
     required this.price,
     required this.original,
-    required this.distance,
     required this.status,
     required this.categoryCode,
+    required this.ownerUid,
   });
 
   Map<String, dynamic> toJson() => {
@@ -65,9 +65,9 @@ class Offer {
     'kg': kg,
     'price': price,
     'original': original,
-    'distance': distance,
     'status': status,
     'categoryCode': categoryCode,
+    'ownerUid': ownerUid,
   };
 
   factory Offer.fromJson(Map<String, dynamic> json) => Offer(
@@ -82,14 +82,15 @@ class Offer {
     kg: (json['kg'] as num).toDouble(),
     price: (json['price'] as num).toDouble(),
     original: (json['original'] as num).toDouble(),
-    distance: (json['distance'] as num).toDouble(),
     status: json['status'],
     categoryCode: json['categoryCode'] ?? 0,
+    ownerUid: json['ownerUid'] ?? '',
   );
 }
 
 class Operation {
   final String id, offerId, code, kind;
+  final String requesterUid, publisherUid;
   final double price;
   String status;
 
@@ -100,6 +101,8 @@ class Operation {
     required this.kind,
     required this.price,
     required this.status,
+    required this.requesterUid,
+    required this.publisherUid,
   });
 
   Map<String, dynamic> toJson() => {
@@ -109,6 +112,8 @@ class Operation {
     'kind': kind,
     'price': price,
     'status': status,
+    'requesterUid': requesterUid,
+    'publisherUid': publisherUid,
   };
 
   factory Operation.fromJson(Map<String, dynamic> json) => Operation(
@@ -118,6 +123,8 @@ class Operation {
     kind: json['kind'],
     price: (json['price'] as num).toDouble(),
     status: json['status'],
+    requesterUid: json['requesterUid'] ?? '',
+    publisherUid: json['publisherUid'] ?? '',
   );
 }
 
@@ -134,50 +141,15 @@ class Report {
     this.status = 'pending',
     this.resolution = '',
   });
-}
 
-class InventoryLot {
-  final String id, name, origin;
-  final double kg, remaining;
-  String evidence;
-
-  InventoryLot({
-    required this.id,
-    required this.name,
-    required this.origin,
-    required this.kg,
-    required this.remaining,
-    required this.evidence,
-  });
-}
-
-class AidRequest {
-  final String id, beneficiary, detail;
-  final int people;
-  String status;
-  String? note;
-
-  AidRequest({
-    required this.id,
-    required this.beneficiary,
-    required this.detail,
-    required this.people,
-    required this.status,
-    this.note,
-  });
-}
-
-class CollectionRoute {
-  final String id, name;
-  final List<String> operationIds;
-  bool completed;
-
-  CollectionRoute({
-    required this.id,
-    required this.name,
-    required this.operationIds,
-    this.completed = false,
-  });
+  factory Report.fromJson(Map<String, dynamic> json, String id) => Report(
+    id: id,
+    offerId: json['offerId'] as String? ?? '',
+    reason: json['reason'] as String? ?? '',
+    evidence: json['evidence'] as String? ?? '',
+    status: json['status'] as String? ?? 'pending',
+    resolution: json['resolution'] as String? ?? '',
+  );
 }
 
 class AgapeApp extends StatelessWidget {
@@ -201,11 +173,9 @@ class AgapeApp extends StatelessWidget {
 class LoginPage extends StatefulWidget {
   const LoginPage({
     super.key,
-    required this.onLogin,
     required this.onCredentialsLogin,
     required this.onPasswordReset,
   });
-  final ValueChanged<UserRole> onLogin;
   final Future<void> Function(String email, String password) onCredentialsLogin;
   final Future<void> Function(String email) onPasswordReset;
 
@@ -244,25 +214,8 @@ class _LoginPageState extends State<LoginPage> {
     super.dispose();
   }
 
-  String label(UserRole role) => switch (role) {
-    UserRole.cliente => 'Cliente',
-    UserRole.comercio => 'Comercio',
-    UserRole.banco => 'Banco',
-    UserRole.admin => 'Administrador',
-    UserRole.moderador => 'Moderador',
-  };
-
   @override
   Widget build(BuildContext context) {
-    final roles = mobilePreview
-        ? const [
-            UserRole.cliente,
-            UserRole.comercio,
-            UserRole.banco,
-            UserRole.admin,
-            UserRole.moderador,
-          ]
-        : const [UserRole.admin, UserRole.moderador];
     final form = Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 390),
@@ -299,8 +252,8 @@ class _LoginPageState extends State<LoginPage> {
               const SizedBox(height: 8),
               Text(
                 !mobilePreview
-                    ? 'Inicia sesión o elige un perfil administrativo de prueba.'
-                    : 'Inicia sesión o elige un perfil para explorar la demostración.',
+                    ? 'Acceso para administradores y moderadores.'
+                    : 'Inicia sesión para continuar.',
                 style: const TextStyle(color: Colors.grey),
               ),
               const SizedBox(height: 24),
@@ -369,85 +322,16 @@ class _LoginPageState extends State<LoginPage> {
                 },
                 child: const Text('¿Olvidaste tu contraseña?'),
               ),
-              const SizedBox(height: 4),
-              SizedBox(
-                width: double.infinity,
-                child: OutlinedButton(
-                  onPressed: _openRegistration,
-                  child: const Text('Crear una cuenta'),
-                ),
-              ),
-              const SizedBox(height: 16),
-              const Divider(),
-              const SizedBox(height: 8),
-              const Text(
-                'Perfiles de demostración',
-                style: TextStyle(
-                  color: Colors.grey,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              const SizedBox(height: 8),
-              ...roles.map(
-                (role) => Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
-                  child: InkWell(
-                    onTap: () => widget.onLogin(role),
-                    borderRadius: BorderRadius.circular(10),
-                    child: Ink(
-                      padding: const EdgeInsets.all(16),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: const Color(0xFFE4E8E1)),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            role == UserRole.admin || role == UserRole.moderador
-                                ? Icons.shield_outlined
-                                : role == UserRole.comercio
-                                ? Icons.store_outlined
-                                : role == UserRole.banco
-                                ? Icons.favorite_outline
-                                : Icons.person_outline,
-                            color: green,
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  label(role),
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.w800,
-                                    fontSize: 15,
-                                  ),
-                                ),
-                                Text(
-                                  'Acceder como ${label(role).toLowerCase()}',
-                                  style: const TextStyle(
-                                    color: Colors.grey,
-                                    fontSize: 12,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const Icon(Icons.chevron_right),
-                        ],
-                      ),
-                    ),
+              if (mobilePreview) ...[
+                const SizedBox(height: 4),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton(
+                    onPressed: _openRegistration,
+                    child: const Text('Crear una cuenta'),
                   ),
                 ),
-              ),
-              const SizedBox(height: 10),
-              const Text(
-                'Modelo local de demostración. No uses contraseñas ni datos reales.',
-                style: TextStyle(color: Color(0xFF8B9584), fontSize: 11),
-              ),
+              ],
             ],
           ),
         ),
@@ -686,19 +570,25 @@ class _OffersAdminPage extends StatelessWidget {
 }
 
 class _ReportPage extends StatefulWidget {
-  const _ReportPage({required this.reports, required this.offers});
+  const _ReportPage({
+    required this.reports,
+    required this.offers,
+    required this.onResolve,
+  });
   final List<Report> reports;
   final List<Offer> offers;
+  final Future<void> Function(Report report, bool blockOffer, String resolution)
+  onResolve;
 
   @override
   State<_ReportPage> createState() => _ReportPageState();
 }
 
 class _ReportPageState extends State<_ReportPage> {
-  void _resolve(Report report) {
+  Future<void> _resolve(Report report) async {
     final controller = TextEditingController();
     var blockOffer = false;
-    showDialog(
+    final result = await showDialog<(bool, String)>(
       context: context,
       builder: (_) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
@@ -728,25 +618,24 @@ class _ReportPageState extends State<_ReportPage> {
               child: const Text('Cancelar'),
             ),
             FilledButton(
-              onPressed: () {
-                setState(() {
-                  report.status = 'resolved';
-                  report.resolution = controller.text.trim();
-                  if (blockOffer) {
-                    final offer = widget.offers
-                        .where((item) => item.id == report.offerId)
-                        .firstOrNull;
-                    if (offer != null) offer.status = 'blocked';
-                  }
-                });
-                Navigator.pop(context);
-              },
+              onPressed: () =>
+                  Navigator.pop(context, (blockOffer, controller.text.trim())),
               child: const Text('Resolver'),
             ),
           ],
         ),
       ),
     );
+    controller.dispose();
+    if (result == null) return;
+    try {
+      await widget.onResolve(report, result.$1, result.$2);
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('No se pudo resolver el reporte.')),
+      );
+    }
   }
 
   @override
@@ -836,11 +725,6 @@ class _IndicatorsPage extends StatelessWidget {
           style: Theme.of(context).textTheme.headlineMedium
               ?.copyWith(color: green, fontWeight: FontWeight.w800),
         ),
-        const SizedBox(height: 12),
-        const Text(
-          'Indicadores calculados a partir de los movimientos de esta demostración.',
-          style: TextStyle(color: Colors.grey),
-        ),
         const SizedBox(height: 20),
         Wrap(
           spacing: 16,
@@ -884,8 +768,18 @@ class _IndicatorsPage extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 16),
-                _ImpactBar('Venta a precio reducido', sale, green),
-                _ImpactBar('Donación abierta', donation, orange),
+                _ImpactBar(
+                  'Venta a precio reducido',
+                  sale,
+                  sale + donation,
+                  green,
+                ),
+                _ImpactBar(
+                  'Donación entregada',
+                  donation,
+                  sale + donation,
+                  orange,
+                ),
               ],
             ),
           ),
@@ -896,9 +790,10 @@ class _IndicatorsPage extends StatelessWidget {
 }
 
 class _ImpactBar extends StatelessWidget {
-  const _ImpactBar(this.label, this.value, this.color);
+  const _ImpactBar(this.label, this.value, this.total, this.color);
   final String label;
   final int value;
+  final int total;
   final Color color;
 
   @override
@@ -910,7 +805,7 @@ class _ImpactBar extends StatelessWidget {
         Text('$label · $value lote(s)', style: const TextStyle(fontSize: 12)),
         const SizedBox(height: 6),
         LinearProgressIndicator(
-          value: value == 0 ? 0 : value / (value + 1),
+          value: total == 0 ? 0 : value / total,
           minHeight: 10,
           color: color,
           backgroundColor: const Color(0xFFF0F4E9),
@@ -956,9 +851,7 @@ class _TracePage extends StatelessWidget {
                       color: green,
                     ),
                     title: Text(offer?.name ?? operation.offerId),
-                    subtitle: Text(
-                      '${operation.id} · ${operation.status} · Código ${operation.code}',
-                    ),
+                    subtitle: Text('${operation.id} · ${operation.status}'),
                   );
                 }).toList(),
               ),
@@ -974,81 +867,88 @@ class MobileShell extends StatelessWidget {
     required this.tab,
     required this.offers,
     required this.operations,
-    required this.inventory,
-    required this.aidRequests,
-    required this.routes,
     required this.onTab,
     required this.onReserve,
     required this.onDeliver,
     required this.onAddPublication,
-    required this.onAdvanceSale,
-    required this.onAddAidRequest,
-    required this.onAddDirectDonation,
     required this.onAddReport,
-    required this.onReset,
+    required this.onClosePublication,
     required this.onLogout,
+    this.readOnlyPreview = false,
+    this.onExitPreview,
+    this.onPreviewRoleChanged,
   });
 
   final UserRole role;
   final int tab;
   final List<Offer> offers;
   final List<Operation> operations;
-  final List<InventoryLot> inventory;
-  final List<AidRequest> aidRequests;
-  final List<CollectionRoute> routes;
   final ValueChanged<int> onTab;
-  final ValueChanged<Offer> onReserve;
-  final void Function(Operation, String) onDeliver;
-  final void Function({
+  final Future<void> Function(Offer) onReserve;
+  final Future<void> Function(Operation, String) onDeliver;
+  final Future<void> Function({
     required String name,
     required String category,
     required String units,
+    required String allergens,
+    required String storage,
+    required String address,
     required double kg,
     required double price,
     required double original,
+    required String status,
   })
   onAddPublication;
-  final ValueChanged<Offer> onAdvanceSale;
-  final void Function({
-    required String beneficiary,
-    required String detail,
-    required int people,
-  })
-  onAddAidRequest;
-  final void Function({
-    required String name,
-    required String origin,
-    required double kg,
-  })
-  onAddDirectDonation;
-  final void Function({
+  final Future<void> Function({
     required String offerId,
     required String reason,
     required String evidence,
   })
   onAddReport;
-  final VoidCallback onReset;
+  final Future<void> Function(Offer) onClosePublication;
   final VoidCallback onLogout;
+  final bool readOnlyPreview;
+  final VoidCallback? onExitPreview;
+  final ValueChanged<UserRole>? onPreviewRoleChanged;
 
   @override
   Widget build(BuildContext context) {
     final pages = <Widget>[];
     final destinations = <NavigationDestination>[];
+    final ownOffers = offers
+        .where(
+          (offer) => offer.ownerUid == FirebaseAuth.instance.currentUser?.uid,
+        )
+        .toList();
 
-    if (role == UserRole.cliente) {
+    if (role == UserRole.usuario) {
       pages.addAll([
         CatalogPage(
           offers: offers,
           onReserve: onReserve,
           onReport: onAddReport,
+          readOnlyPreview: readOnlyPreview,
+        ),
+        CommercePublicationsPage(
+          role: role,
+          offers: ownOffers,
+          onAdd: onAddPublication,
+          onClosePublication: onClosePublication,
+          readOnlyPreview: readOnlyPreview,
         ),
         WithdrawalsPage(
+          role: role,
           operations: operations,
           offers: offers,
           onDeliver: onDeliver,
+          readOnlyPreview: readOnlyPreview,
         ),
-        AidPage(requests: aidRequests, onCreate: onAddAidRequest),
-        ProfilePage(onReset: onReset, onLogout: onLogout, roleLabel: 'Cliente'),
+        ProfilePage(
+          onLogout: onLogout,
+          roleLabel: 'Usuario',
+          readOnlyPreview: readOnlyPreview,
+          previewRoleLabel: readOnlyPreview ? 'Usuario' : null,
+        ),
       ]);
       destinations.addAll(const [
         NavigationDestination(
@@ -1056,12 +956,12 @@ class MobileShell extends StatelessWidget {
           label: 'Explorar',
         ),
         NavigationDestination(
-          icon: Icon(Icons.receipt_long_outlined),
-          label: 'Mis retiros',
+          icon: Icon(Icons.add_circle_outline),
+          label: 'Publicar donación',
         ),
         NavigationDestination(
-          icon: Icon(Icons.favorite_outline),
-          label: 'Solicitar apoyo',
+          icon: Icon(Icons.receipt_long_outlined),
+          label: 'Mis retiros',
         ),
         NavigationDestination(
           icon: Icon(Icons.person_outline),
@@ -1072,25 +972,28 @@ class MobileShell extends StatelessWidget {
       pages.addAll([
         RoleDashboardPage(
           role: role,
-          offers: offers,
+          offers: ownOffers,
           operations: operations,
-          onReset: onReset,
-          onLogout: onLogout,
         ),
         CommercePublicationsPage(
-          offers: offers,
+          role: role,
+          offers: ownOffers,
           onAdd: onAddPublication,
-          onAdvanceSale: onAdvanceSale,
+          onClosePublication: onClosePublication,
+          readOnlyPreview: readOnlyPreview,
         ),
         WithdrawalsPage(
+          role: role,
           operations: operations,
           offers: offers,
           onDeliver: onDeliver,
+          readOnlyPreview: readOnlyPreview,
         ),
         ProfilePage(
-          onReset: onReset,
           onLogout: onLogout,
           roleLabel: 'Comercio',
+          readOnlyPreview: readOnlyPreview,
+          previewRoleLabel: readOnlyPreview ? 'Restaurante' : null,
         ),
       ]);
       destinations.addAll(const [
@@ -1113,33 +1016,32 @@ class MobileShell extends StatelessWidget {
       ]);
     } else {
       pages.addAll([
-        RoleDashboardPage(
-          role: role,
-          offers: offers,
-          operations: operations,
-          onReset: onReset,
-          onLogout: onLogout,
-        ),
+        RoleDashboardPage(role: role, offers: offers, operations: operations),
         CatalogPage(
           offers: offers,
           onReserve: onReserve,
           onReport: onAddReport,
+          readOnlyPreview: readOnlyPreview,
         ),
-        BankInventoryPage(
-          inventory: inventory,
-          operations: operations,
-          onAddDirectDonation: onAddDirectDonation,
+        CommercePublicationsPage(
+          role: role,
+          offers: ownOffers,
+          onAdd: onAddPublication,
+          onClosePublication: onClosePublication,
+          readOnlyPreview: readOnlyPreview,
         ),
         WithdrawalsPage(
+          role: role,
           operations: operations,
           offers: offers,
           onDeliver: onDeliver,
+          readOnlyPreview: readOnlyPreview,
         ),
-        BankAidPage(requests: aidRequests),
         ProfilePage(
-          onReset: onReset,
           onLogout: onLogout,
           roleLabel: 'Banco de alimentos',
+          readOnlyPreview: readOnlyPreview,
+          previewRoleLabel: readOnlyPreview ? 'Banco de alimentos' : null,
         ),
       ]);
       destinations.addAll(const [
@@ -1153,15 +1055,11 @@ class MobileShell extends StatelessWidget {
         ),
         NavigationDestination(
           icon: Icon(Icons.inventory_2_outlined),
-          label: 'Inventario',
+          label: 'Publicaciones',
         ),
         NavigationDestination(
           icon: Icon(Icons.receipt_long_outlined),
           label: 'Retiros',
-        ),
-        NavigationDestination(
-          icon: Icon(Icons.volunteer_activism_outlined),
-          label: 'Solicitudes',
         ),
         NavigationDestination(
           icon: Icon(Icons.person_outline),
@@ -1182,14 +1080,56 @@ class MobileShell extends StatelessWidget {
           ],
         ),
         actions: [
-          IconButton(
-            tooltip: 'Notificaciones',
-            onPressed: () {},
-            icon: const Icon(Icons.notifications_none),
-          ),
+          if (readOnlyPreview) ...[
+            PopupMenuButton<UserRole>(
+              tooltip: 'Cambiar rol de vista previa',
+              icon: const Icon(Icons.swap_horiz),
+              onSelected: onPreviewRoleChanged,
+              itemBuilder: (context) => const [
+                PopupMenuItem(value: UserRole.usuario, child: Text('Usuario')),
+                PopupMenuItem(
+                  value: UserRole.comercio,
+                  child: Text('Restaurante'),
+                ),
+                PopupMenuItem(
+                  value: UserRole.banco,
+                  child: Text('Banco de alimentos'),
+                ),
+              ],
+            ),
+            IconButton(
+              tooltip: 'Salir de la vista previa',
+              onPressed: onExitPreview,
+              icon: const Icon(Icons.close),
+            ),
+          ] else
+            const SizedBox(width: 8),
         ],
       ),
-      body: pages[safeIndex],
+      body: Column(
+        children: [
+          if (readOnlyPreview)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              color: const Color(0xFFFFF3E0),
+              child: Row(
+                children: [
+                  const Icon(Icons.visibility_outlined, color: green),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Vista previa de ${_previewRoleName(role)} · '
+                      'Solo lectura; no se guardan cambios.',
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          Expanded(child: pages[safeIndex]),
+        ],
+      ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: safeIndex,
         onDestinationSelected: onTab,
@@ -1197,6 +1137,14 @@ class MobileShell extends StatelessWidget {
       ),
     );
   }
+
+  String _previewRoleName(UserRole role) => switch (role) {
+    UserRole.usuario => 'Usuario',
+    UserRole.comercio => 'Restaurante',
+    UserRole.banco => 'Banco de alimentos',
+    UserRole.admin => 'Administrador',
+    UserRole.moderador => 'Moderador',
+  };
 }
 
 class RoleDashboardPage extends StatelessWidget {
@@ -1205,15 +1153,11 @@ class RoleDashboardPage extends StatelessWidget {
     required this.role,
     required this.offers,
     required this.operations,
-    required this.onReset,
-    required this.onLogout,
   });
 
   final UserRole role;
   final List<Offer> offers;
   final List<Operation> operations;
-  final VoidCallback onReset;
-  final VoidCallback onLogout;
 
   @override
   Widget build(BuildContext context) {
@@ -1224,7 +1168,13 @@ class RoleDashboardPage extends StatelessWidget {
     final delivered = operations
         .where((operation) => operation.status == 'delivered')
         .length;
-    final kg = delivered.toDouble();
+    final deliveredOfferIds = operations
+        .where((operation) => operation.status == 'delivered')
+        .map((operation) => operation.offerId)
+        .toSet();
+    final kg = offers
+        .where((offer) => deliveredOfferIds.contains(offer.id))
+        .fold<double>(0, (total, offer) => total + offer.kg);
 
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -1294,32 +1244,6 @@ class RoleDashboardPage extends StatelessWidget {
             ),
           ],
         ),
-        const SizedBox(height: 20),
-        const Text(
-          'Accesos rápidos',
-          style: TextStyle(fontWeight: FontWeight.w800, fontSize: 17),
-        ),
-        const SizedBox(height: 10),
-        ...[
-          commerce
-              ? ('Mis publicaciones', Icons.inventory_2_outlined)
-              : ('Donativos e inventario', Icons.favorite_outline),
-          commerce
-              ? ('Entregas pendientes', Icons.receipt_long_outlined)
-              : ('Rutas de recolección', Icons.route_outlined),
-        ].map(
-          (item) => Card(
-            margin: const EdgeInsets.only(bottom: 8),
-            child: ListTile(
-              leading: Icon(item.$2, color: green),
-              title: Text(
-                item.$1,
-                style: const TextStyle(fontWeight: FontWeight.w700),
-              ),
-              trailing: const Icon(Icons.chevron_right),
-            ),
-          ),
-        ),
       ],
     );
   }
@@ -1364,31 +1288,46 @@ class _MobileStat extends StatelessWidget {
 class CommercePublicationsPage extends StatelessWidget {
   const CommercePublicationsPage({
     super.key,
+    required this.role,
     required this.offers,
     required this.onAdd,
-    required this.onAdvanceSale,
+    required this.onClosePublication,
+    this.readOnlyPreview = false,
   });
 
+  final UserRole role;
   final List<Offer> offers;
-  final void Function({
+  final Future<void> Function({
     required String name,
     required String category,
     required String units,
+    required String allergens,
+    required String storage,
+    required String address,
     required double kg,
     required double price,
     required double original,
+    required String status,
   })
   onAdd;
-  final ValueChanged<Offer> onAdvanceSale;
+  final Future<void> Function(Offer) onClosePublication;
+  final bool readOnlyPreview;
 
-  void _publish(BuildContext context) {
+  Future<void> _publish(BuildContext context) async {
+    final pageContext = context;
     final name = TextEditingController();
     final units = TextEditingController();
-    final kg = TextEditingController(text: '1');
-    final price = TextEditingController(text: '40');
-    final original = TextEditingController(text: '100');
+    final allergens = TextEditingController();
+    final storage = TextEditingController();
+    final address = TextEditingController();
+    final kg = TextEditingController();
+    final price = TextEditingController();
+    final original = TextEditingController();
     var category = 'Panadería';
-    showModalBottomSheet(
+    var status = role == UserRole.usuario || role == UserRole.banco
+        ? 'donation'
+        : 'sale';
+    await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       builder: (_) => StatefulBuilder(
@@ -1405,7 +1344,7 @@ class CommercePublicationsPage extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const Text(
-                  'Publica una segunda oportunidad',
+                  'Publicar alimento',
                   style: TextStyle(
                     fontSize: 20,
                     color: green,
@@ -1442,7 +1381,25 @@ class CommercePublicationsPage extends StatelessWidget {
                 TextField(
                   controller: units,
                   decoration: const InputDecoration(
-                    labelText: 'Contenido del lote',
+                    labelText: 'Cantidad y presentación',
+                  ),
+                ),
+                TextField(
+                  controller: allergens,
+                  decoration: const InputDecoration(
+                    labelText: 'Alérgenos o contaminación cruzada',
+                  ),
+                ),
+                TextField(
+                  controller: storage,
+                  decoration: const InputDecoration(
+                    labelText: 'Conservación y manejo',
+                  ),
+                ),
+                TextField(
+                  controller: address,
+                  decoration: const InputDecoration(
+                    labelText: 'Dirección para recoger',
                   ),
                 ),
                 TextField(
@@ -1452,47 +1409,110 @@ class CommercePublicationsPage extends StatelessWidget {
                     labelText: 'Peso aproximado (kg)',
                   ),
                 ),
-                TextField(
-                  controller: price,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                    labelText: 'Precio reducido MXN',
+                if (role != UserRole.usuario && role != UserRole.banco)
+                  DropdownButtonFormField<String>(
+                    initialValue: status,
+                    items: const [
+                      DropdownMenuItem(
+                        value: 'sale',
+                        child: Text('Venta a precio reducido'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'donation',
+                        child: Text('Donación gratuita'),
+                      ),
+                    ],
+                    onChanged: (value) =>
+                        setSheetState(() => status = value ?? status),
+                    decoration: const InputDecoration(
+                      labelText: 'Publicar como',
+                    ),
                   ),
-                ),
-                TextField(
-                  controller: original,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                    labelText: 'Precio original MXN',
+                if (status == 'sale') ...[
+                  TextField(
+                    controller: price,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: 'Precio reducido MXN',
+                    ),
                   ),
-                ),
+                  TextField(
+                    controller: original,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: 'Precio original MXN',
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 16),
                 SizedBox(
                   width: double.infinity,
                   child: FilledButton(
-                    onPressed: () {
+                    onPressed: () async {
                       final kgValue = double.tryParse(kg.text);
-                      final priceValue = double.tryParse(price.text);
-                      final originalValue = double.tryParse(original.text);
+                      final priceValue = status == 'sale'
+                          ? double.tryParse(price.text)
+                          : 0.0;
+                      final originalValue = status == 'sale'
+                          ? double.tryParse(original.text)
+                          : 0.0;
                       if (name.text.trim().isEmpty ||
                           units.text.trim().isEmpty ||
+                          allergens.text.trim().isEmpty ||
+                          storage.text.trim().isEmpty ||
+                          address.text.trim().isEmpty ||
                           kgValue == null ||
+                          kgValue <= 0 ||
                           priceValue == null ||
                           originalValue == null ||
-                          priceValue >= originalValue) {
+                          priceValue < 0 ||
+                          originalValue < 0 ||
+                          (status == 'sale' &&
+                              (originalValue == 0 ||
+                                  priceValue >= originalValue))) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text(
+                              'Revisa los datos de la publicación.',
+                            ),
+                          ),
+                        );
                         return;
                       }
                       Navigator.pop(context);
-                      onAdd(
-                        name: name.text.trim(),
-                        category: category,
-                        units: units.text.trim(),
-                        kg: kgValue,
-                        price: priceValue,
-                        original: originalValue,
-                      );
+                      try {
+                        await onAdd(
+                          name: name.text.trim(),
+                          category: category,
+                          units: units.text.trim(),
+                          allergens: allergens.text.trim(),
+                          storage: storage.text.trim(),
+                          address: address.text.trim(),
+                          kg: kgValue,
+                          price: priceValue,
+                          original: originalValue,
+                          status: status,
+                        );
+                        if (pageContext.mounted) {
+                          ScaffoldMessenger.of(pageContext).showSnackBar(
+                            const SnackBar(
+                              content: Text('Publicación guardada.'),
+                            ),
+                          );
+                        }
+                      } catch (_) {
+                        if (pageContext.mounted) {
+                          ScaffoldMessenger.of(pageContext).showSnackBar(
+                            const SnackBar(
+                              content: Text(
+                                'No se pudo guardar la publicación.',
+                              ),
+                            ),
+                          );
+                        }
+                      }
                     },
-                    child: const Text('Revisar y publicar'),
+                    child: const Text('Publicar'),
                   ),
                 ),
               ],
@@ -1501,12 +1521,26 @@ class CommercePublicationsPage extends StatelessWidget {
         ),
       ),
     );
+    for (final controller in [
+      name,
+      units,
+      allergens,
+      storage,
+      address,
+      kg,
+      price,
+      original,
+    ]) {
+      controller.dispose();
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final ownOffers = offers
-        .where((offer) => offer.merchant == 'Panadería La Espiga')
+        .where(
+          (offer) => offer.ownerUid == FirebaseAuth.instance.currentUser?.uid,
+        )
         .toList();
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -1519,11 +1553,14 @@ class CommercePublicationsPage extends StatelessWidget {
               style: Theme.of(context).textTheme.headlineSmall
                   ?.copyWith(color: green, fontWeight: FontWeight.w800),
             ),
-            FilledButton.icon(
-              onPressed: () => _publish(context),
-              icon: const Icon(Icons.add),
-              label: const Text('Crear'),
-            ),
+            if (!readOnlyPreview)
+              FilledButton.icon(
+                onPressed: () => _publish(context),
+                icon: const Icon(Icons.add),
+                label: Text(
+                  role == UserRole.usuario ? 'Donar alimento' : 'Crear',
+                ),
+              ),
           ],
         ),
         const SizedBox(height: 12),
@@ -1532,7 +1569,7 @@ class CommercePublicationsPage extends StatelessWidget {
             child: Padding(
               padding: EdgeInsets.all(28),
               child: Text(
-                'Publica tu primer excedente',
+                'Todavía no tienes publicaciones.',
                 textAlign: TextAlign.center,
               ),
             ),
@@ -1557,340 +1594,34 @@ class CommercePublicationsPage extends StatelessWidget {
                     ? 'Donación abierta'
                     : offer.status}',
               ),
-              trailing: offer.status == 'sale'
+              trailing:
+                  ['sale', 'donation'].contains(offer.status) &&
+                      !readOnlyPreview
                   ? TextButton(
-                      onPressed: () => onAdvanceSale(offer),
-                      child: const Text('Vencer venta'),
+                      onPressed: () async {
+                        try {
+                          await onClosePublication(offer);
+                        } catch (_) {
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text(
+                                  'No se pudo cerrar la publicación.',
+                                ),
+                              ),
+                            );
+                          }
+                        }
+                      },
+                      child: const Text('Cerrar'),
                     )
                   : null,
             ),
           ),
         ),
-        const SizedBox(height: 8),
-        const Text(
-          '“Vencer venta” adelanta el plazo para demostrar la conversión automática a donación.',
-          style: TextStyle(color: Colors.grey, fontSize: 11),
-        ),
       ],
     );
   }
-}
-
-class BankInventoryPage extends StatelessWidget {
-  const BankInventoryPage({
-    super.key,
-    required this.inventory,
-    required this.operations,
-    required this.onAddDirectDonation,
-  });
-
-  final List<InventoryLot> inventory;
-  final List<Operation> operations;
-  final void Function({
-    required String name,
-    required String origin,
-    required double kg,
-  })
-  onAddDirectDonation;
-
-  void _add(BuildContext context) {
-    final name = TextEditingController();
-    final origin = TextEditingController();
-    final kg = TextEditingController(text: '1');
-    showDialog(
-      context: context,
-      builder: (_) => AlertDialog(
-        title: const Text('Registrar donativo directo'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: name,
-              decoration: const InputDecoration(labelText: 'Alimento'),
-            ),
-            TextField(
-              controller: origin,
-              decoration: const InputDecoration(labelText: 'Comercio u origen'),
-            ),
-            TextField(
-              controller: kg,
-              keyboardType: TextInputType.number,
-              decoration: const InputDecoration(labelText: 'Cantidad en kg'),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancelar'),
-          ),
-          FilledButton(
-            onPressed: () {
-              final kgValue = double.tryParse(kg.text);
-              if (name.text.trim().isEmpty ||
-                  origin.text.trim().isEmpty ||
-                  kgValue == null ||
-                  kgValue <= 0) {
-                return;
-              }
-              Navigator.pop(context);
-              onAddDirectDonation(
-                name: name.text.trim(),
-                origin: origin.text.trim(),
-                kg: kgValue,
-              );
-            },
-            child: const Text('Guardar'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final available = inventory.fold<double>(
-      0,
-      (total, lot) => total + lot.remaining,
-    );
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Text(
-              'Donativos e inventario',
-              style: Theme.of(context).textTheme.headlineSmall
-                  ?.copyWith(color: green, fontWeight: FontWeight.w800),
-            ),
-            IconButton(
-              onPressed: () => _add(context),
-              icon: const Icon(Icons.add_circle_outline, color: green),
-            ),
-          ],
-        ),
-        const SizedBox(height: 12),
-        Wrap(
-          spacing: 12,
-          children: [
-            _MobileStat(
-              '${inventory.length}',
-              'Lotes registrados',
-              Icons.inventory_2_outlined,
-            ),
-            _MobileStat(
-              available.toStringAsFixed(1),
-              'kg disponibles',
-              Icons.eco_outlined,
-            ),
-          ],
-        ),
-        const SizedBox(height: 16),
-        if (inventory.isEmpty)
-          const Card(
-            child: Padding(
-              padding: EdgeInsets.all(28),
-              child: Text(
-                'El inventario empieza con un donativo',
-                textAlign: TextAlign.center,
-              ),
-            ),
-          ),
-        ...inventory.map(
-          (lot) => Card(
-            child: ListTile(
-              leading: const Icon(Icons.inventory_2, color: green),
-              title: Text(lot.name),
-              subtitle: Text(
-                '${lot.origin} · ${lot.remaining.toStringAsFixed(1)} kg disponibles',
-              ),
-              trailing: const Icon(Icons.chevron_right),
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class AidPage extends StatelessWidget {
-  const AidPage({super.key, required this.requests, required this.onCreate});
-  final List<AidRequest> requests;
-  final void Function({
-    required String beneficiary,
-    required String detail,
-    required int people,
-  })
-  onCreate;
-
-  void _create(BuildContext context) {
-    final beneficiary = TextEditingController();
-    final people = TextEditingController(text: '1');
-    final detail = TextEditingController();
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      builder: (_) => Padding(
-        padding: EdgeInsets.only(
-          left: 20,
-          right: 20,
-          top: 20,
-          bottom: MediaQuery.of(context).viewInsets.bottom + 20,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Text(
-              'Nueva solicitud de apoyo',
-              style: TextStyle(
-                color: green,
-                fontSize: 20,
-                fontWeight: FontWeight.w800,
-              ),
-            ),
-            TextField(
-              controller: beneficiary,
-              decoration: const InputDecoration(
-                labelText: 'Folio ficticio (BEN-001)',
-              ),
-            ),
-            TextField(
-              controller: people,
-              keyboardType: TextInputType.number,
-              decoration: const InputDecoration(labelText: 'Personas a apoyar'),
-            ),
-            TextField(
-              controller: detail,
-              maxLines: 3,
-              decoration: const InputDecoration(
-                labelText: 'Necesidad alimentaria',
-              ),
-            ),
-            const SizedBox(height: 16),
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton(
-                onPressed: () {
-                  final peopleValue = int.tryParse(people.text);
-                  if (beneficiary.text.trim().isEmpty ||
-                      detail.text.trim().isEmpty ||
-                      peopleValue == null ||
-                      peopleValue < 1) {
-                    return;
-                  }
-                  Navigator.pop(context);
-                  onCreate(
-                    beneficiary: beneficiary.text.trim(),
-                    detail: detail.text.trim(),
-                    people: peopleValue,
-                  );
-                },
-                child: const Text('Enviar solicitud'),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) => ListView(
-    padding: const EdgeInsets.all(16),
-    children: [
-      Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Text(
-            'Apoyo alimentario',
-            style: Theme.of(context).textTheme.headlineSmall
-                ?.copyWith(color: green, fontWeight: FontWeight.w800),
-          ),
-          IconButton(
-            onPressed: () => _create(context),
-            icon: const Icon(Icons.add_circle, color: green),
-          ),
-        ],
-      ),
-      if (requests.isEmpty)
-        const Card(
-          child: Padding(
-            padding: EdgeInsets.all(28),
-            child: Text(
-              'No hay solicitudes registradas',
-              textAlign: TextAlign.center,
-            ),
-          ),
-        ),
-      ...requests.map(
-        (request) => Card(
-          child: ListTile(
-            leading: const Icon(Icons.favorite_outline, color: green),
-            title: Text(request.id),
-            subtitle: Text(
-              '${request.detail}\n${request.people} persona(s) · ${request.beneficiary}',
-            ),
-            isThreeLine: true,
-            trailing: Chip(
-              label: Text(
-                request.status == 'pending' ? 'Por revisar' : request.status,
-              ),
-            ),
-          ),
-        ),
-      ),
-    ],
-  );
-}
-
-class BankAidPage extends StatelessWidget {
-  const BankAidPage({super.key, required this.requests});
-  final List<AidRequest> requests;
-
-  @override
-  Widget build(BuildContext context) => ListView(
-    padding: const EdgeInsets.all(16),
-    children: [
-      Text(
-        'Solicitudes de apoyo',
-        style: Theme.of(context).textTheme.headlineSmall
-            ?.copyWith(color: green, fontWeight: FontWeight.w800),
-      ),
-      const SizedBox(height: 12),
-      const Card(
-        child: Padding(
-          padding: EdgeInsets.all(14),
-          child: Text(
-            'Flujo complementario del modelo: elegibilidad y asignación deben definirse antes de producción.',
-            style: TextStyle(fontSize: 12, color: Colors.grey),
-          ),
-        ),
-      ),
-      if (requests.isEmpty)
-        const Card(
-          child: Padding(
-            padding: EdgeInsets.all(28),
-            child: Text(
-              'No hay solicitudes pendientes',
-              textAlign: TextAlign.center,
-            ),
-          ),
-        ),
-      ...requests.map(
-        (request) => Card(
-          child: ListTile(
-            title: Text(request.id),
-            subtitle: Text(
-              '${request.detail}\n${request.people} persona(s) · Beneficiario ${request.beneficiary}',
-            ),
-            isThreeLine: true,
-            trailing: Text(request.status),
-          ),
-        ),
-      ),
-    ],
-  );
 }
 
 class CatalogPage extends StatefulWidget {
@@ -1899,15 +1630,17 @@ class CatalogPage extends StatefulWidget {
     required this.offers,
     required this.onReserve,
     required this.onReport,
+    this.readOnlyPreview = false,
   });
   final List<Offer> offers;
-  final ValueChanged<Offer> onReserve;
-  final void Function({
+  final Future<void> Function(Offer) onReserve;
+  final Future<void> Function({
     required String offerId,
     required String reason,
     required String evidence,
   })
   onReport;
+  final bool readOnlyPreview;
 
   @override
   State<CatalogPage> createState() => _CatalogPageState();
@@ -1917,12 +1650,12 @@ class _CatalogPageState extends State<CatalogPage> {
   String mode = 'todos';
   String search = '';
   String category = 'Todas';
-  double maxDistance = 10;
-  bool mapView = false;
 
   @override
   Widget build(BuildContext context) {
+    final currentUid = FirebaseAuth.instance.currentUser?.uid;
     final filtered = widget.offers.where((offer) {
+      final isAvailable = ['sale', 'donation'].contains(offer.status);
       final matchesMode =
           mode == 'todos' ||
           (mode == 'venta' && offer.status == 'sale') ||
@@ -1933,8 +1666,11 @@ class _CatalogPageState extends State<CatalogPage> {
             search.toLowerCase(),
           );
       final matchesCategory = category == 'Todas' || offer.category == category;
-      final matchesDistance = offer.distance <= maxDistance;
-      return matchesMode && matchesSearch && matchesCategory && matchesDistance;
+      return isAvailable &&
+          offer.ownerUid != currentUid &&
+          matchesMode &&
+          matchesSearch &&
+          matchesCategory;
     }).toList();
 
     return ListView(
@@ -1978,186 +1714,110 @@ class _CatalogPageState extends State<CatalogPage> {
           ],
         ),
         const SizedBox(height: 12),
-        Row(
-          children: [
-            Expanded(
-              child: DropdownButtonFormField<String>(
-                initialValue: category,
-                items:
-                    const [
-                          'Todas',
-                          'Panadería',
-                          'Frutas y verduras',
-                          'Comida preparada',
-                          'Lácteos',
-                        ]
-                        .map(
-                          (value) => DropdownMenuItem(
-                            value: value,
-                            child: Text(value),
-                          ),
-                        )
-                        .toList(),
-                onChanged: (value) =>
-                    setState(() => category = value ?? 'Todas'),
-                decoration: const InputDecoration(
-                  labelText: 'Categoría',
-                  filled: true,
-                  fillColor: Colors.white,
-                ),
-              ),
-            ),
-            const SizedBox(width: 10),
-            DropdownButton<double>(
-              value: maxDistance,
-              items: const [1, 2, 5, 10]
+        DropdownButtonFormField<String>(
+          initialValue: category,
+          items:
+              const [
+                    'Todas',
+                    'Panadería',
+                    'Frutas y verduras',
+                    'Comida preparada',
+                    'Lácteos',
+                  ]
                   .map(
-                    (value) => DropdownMenuItem<double>(
-                      value: value.toDouble(),
-                      child: Text('≤ ${value.toString()} km'),
-                    ),
+                    (value) =>
+                        DropdownMenuItem(value: value, child: Text(value)),
                   )
                   .toList(),
-              onChanged: (value) => setState(() => maxDistance = value ?? 10),
-            ),
-            IconButton(
-              tooltip: mapView ? 'Ver lista' : 'Ver mapa',
-              onPressed: () => setState(() => mapView = !mapView),
-              icon: Icon(mapView ? Icons.list : Icons.map_outlined),
-            ),
-          ],
+          onChanged: (value) => setState(() => category = value ?? 'Todas'),
+          decoration: const InputDecoration(
+            labelText: 'Categoría',
+            filled: true,
+            fillColor: Colors.white,
+          ),
         ),
         const SizedBox(height: 16),
-        if (mapView)
-          Container(
-            height: 360,
-            decoration: BoxDecoration(
-              color: const Color(0xFFE6EDDF),
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: const Color(0xFFE4E8E1)),
+        if (filtered.isEmpty)
+          const Card(
+            child: Padding(
+              padding: EdgeInsets.all(24),
+              child: Text(
+                'No hay publicaciones disponibles con estos filtros.',
+                textAlign: TextAlign.center,
+              ),
             ),
-            child: Stack(
-              children: [
-                const Positioned.fill(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        colors: [Color(0xFFDCE9D4), Color(0xFFC8DFE3)],
+          ),
+        ...filtered.map(
+          (offer) => Card(
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: () => _showDetail(context, offer),
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Container(
+                      width: 68,
+                      height: 68,
+                      decoration: BoxDecoration(
+                        color: lime,
+                        borderRadius: BorderRadius.circular(12),
                       ),
-                    ),
-                  ),
-                ),
-                Positioned(
-                  left: 18,
-                  bottom: 14,
-                  child: Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: const Text(
-                      'Mapa ilustrativo · Veracruz',
-                      style: TextStyle(fontSize: 11),
-                    ),
-                  ),
-                ),
-                ...filtered.asMap().entries.map((entry) {
-                  final index = entry.key;
-                  final offer = entry.value;
-                  return Positioned(
-                    left: 30.0 + (index % 3) * 110,
-                    top: 40.0 + (index ~/ 3) * 90,
-                    child: ActionChip(
-                      avatar: const Icon(
-                        Icons.location_pin,
-                        size: 16,
+                      child: Icon(
+                        offer.categoryCode == 0
+                            ? Icons.bakery_dining
+                            : offer.categoryCode == 2
+                            ? Icons.restaurant
+                            : Icons.eco,
                         color: green,
+                        size: 36,
                       ),
-                      label: Text(
-                        offer.status == 'donation'
-                            ? 'Donación'
-                            : '\$${offer.price.toStringAsFixed(0)}',
-                      ),
-                      onPressed: () => _showDetail(context, offer),
                     ),
-                  );
-                }),
-              ],
-            ),
-          )
-        else
-          ...filtered.map(
-            (offer) => Card(
-              clipBehavior: Clip.antiAlias,
-              child: InkWell(
-                onTap: () => _showDetail(context, offer),
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Container(
-                        width: 68,
-                        height: 68,
-                        decoration: BoxDecoration(
-                          color: lime,
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Icon(
-                          offer.categoryCode == 0
-                              ? Icons.bakery_dining
-                              : offer.categoryCode == 2
-                              ? Icons.restaurant
-                              : Icons.eco,
-                          color: green,
-                          size: 36,
-                        ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            offer.merchant,
+                            style: const TextStyle(
+                              color: Colors.grey,
+                              fontSize: 12,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            offer.name,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w800,
+                              fontSize: 16,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            offer.units,
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            offer.status == 'donation'
+                                ? 'Donación abierta'
+                                : '\$${offer.price.toStringAsFixed(0)}',
+                            style: const TextStyle(
+                              color: green,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ],
                       ),
-                      const SizedBox(width: 14),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              offer.merchant,
-                              style: const TextStyle(
-                                color: Colors.grey,
-                                fontSize: 12,
-                              ),
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              offer.name,
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w800,
-                                fontSize: 16,
-                              ),
-                            ),
-                            const SizedBox(height: 6),
-                            Text(
-                              '${offer.units} · ${offer.distance} km',
-                              style: const TextStyle(fontSize: 12),
-                            ),
-                            const SizedBox(height: 8),
-                            Text(
-                              offer.status == 'donation'
-                                  ? 'Donación abierta'
-                                  : '\$${offer.price.toStringAsFixed(0)}',
-                              style: const TextStyle(
-                                color: green,
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
               ),
             ),
           ),
+        ),
       ],
     );
   }
@@ -2195,31 +1855,149 @@ class _CatalogPageState extends State<CatalogPage> {
               SizedBox(
                 width: double.infinity,
                 child: FilledButton(
-                  onPressed: ['sale', 'donation'].contains(offer.status)
-                      ? () {
+                  onPressed:
+                      !widget.readOnlyPreview &&
+                          ['sale', 'donation'].contains(offer.status)
+                      ? () async {
                           Navigator.pop(context);
-                          widget.onReserve(offer);
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text(
-                                'Retiro confirmado. Generamos tu folio y código.',
-                              ),
-                            ),
-                          );
+                          try {
+                            await widget.onReserve(offer);
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text('Retiro reservado.'),
+                                ),
+                              );
+                            }
+                          } on FirebaseException catch (error) {
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    error.message ??
+                                        'No se pudo reservar el alimento.',
+                                  ),
+                                ),
+                              );
+                            }
+                          } catch (_) {
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text(
+                                    'Esta publicación ya no está disponible.',
+                                  ),
+                                ),
+                              );
+                            }
+                          }
                         }
                       : null,
                   child: Text(
-                    offer.status == 'donation'
+                    widget.readOnlyPreview
+                        ? 'Solo lectura'
+                        : offer.status == 'donation'
                         ? 'Reclamar donación'
                         : 'Reservar por \$${offer.price.toStringAsFixed(0)}',
                   ),
                 ),
               ),
+              if (!widget.readOnlyPreview)
+                Align(
+                  alignment: Alignment.center,
+                  child: TextButton.icon(
+                    onPressed: () {
+                      Navigator.pop(context);
+                      _report(context, offer);
+                    },
+                    icon: const Icon(Icons.flag_outlined),
+                    label: const Text('Reportar publicación'),
+                  ),
+                ),
             ],
           ),
         ),
       ),
     );
+  }
+
+  Future<void> _report(BuildContext context, Offer offer) async {
+    final evidence = TextEditingController();
+    var reason = 'Información incorrecta';
+    final submitted = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: const Text('Reportar publicación'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              DropdownButtonFormField<String>(
+                initialValue: reason,
+                items:
+                    const [
+                          'Información incorrecta',
+                          'Alimento en mal estado',
+                          'Ubicación incorrecta',
+                          'Otro',
+                        ]
+                        .map(
+                          (value) => DropdownMenuItem(
+                            value: value,
+                            child: Text(value),
+                          ),
+                        )
+                        .toList(),
+                onChanged: (value) =>
+                    setDialogState(() => reason = value ?? reason),
+              ),
+              TextField(
+                controller: evidence,
+                maxLines: 3,
+                decoration: const InputDecoration(
+                  labelText: 'Detalles del reporte',
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('Enviar'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (submitted != true) {
+      evidence.dispose();
+      return;
+    }
+
+    try {
+      await widget.onReport(
+        offerId: offer.id,
+        reason: reason,
+        evidence: evidence.text.trim(),
+      );
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Reporte enviado a moderación.')),
+        );
+      }
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('No se pudo enviar el reporte.')),
+        );
+      }
+    } finally {
+      evidence.dispose();
+    }
   }
 }
 
@@ -2245,14 +2023,18 @@ class _DetailRow extends StatelessWidget {
 class WithdrawalsPage extends StatelessWidget {
   const WithdrawalsPage({
     super.key,
+    required this.role,
     required this.operations,
     required this.offers,
     required this.onDeliver,
+    this.readOnlyPreview = false,
   });
 
+  final UserRole role;
   final List<Operation> operations;
   final List<Offer> offers;
-  final void Function(Operation, String) onDeliver;
+  final Future<void> Function(Operation, String) onDeliver;
+  final bool readOnlyPreview;
 
   @override
   Widget build(BuildContext context) {
@@ -2290,7 +2072,12 @@ class WithdrawalsPage extends StatelessWidget {
             ),
           ),
         ...operations.map((operation) {
-          final offer = offers.firstWhere((o) => o.id == operation.offerId);
+          final offer = offers
+              .where((item) => item.id == operation.offerId)
+              .firstOrNull;
+          final isPublisher =
+              (role == UserRole.comercio || role == UserRole.banco) &&
+              operation.publisherUid == FirebaseAuth.instance.currentUser?.uid;
           return Card(
             child: Padding(
               padding: const EdgeInsets.all(16),
@@ -2298,34 +2085,41 @@ class WithdrawalsPage extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    offer.name,
+                    offer?.name ?? 'Publicación no disponible',
                     style: const TextStyle(
                       fontWeight: FontWeight.w800,
                       fontSize: 16,
                     ),
                   ),
                   const SizedBox(height: 4),
-                  Text('${operation.id} · ${operation.status}'),
+                  Text(
+                    '${operation.id} · ${operation.kind == 'sale' ? 'Venta' : 'Donación'} · ${operation.status}',
+                  ),
                   if (operation.status == 'pending') ...[
                     const SizedBox(height: 14),
                     const Text(
                       'Código de retiro',
                       style: TextStyle(color: Colors.grey, fontSize: 12),
                     ),
-                    Text(
-                      operation.code,
-                      style: const TextStyle(
-                        color: green,
-                        fontWeight: FontWeight.w900,
-                        fontSize: 28,
-                        letterSpacing: 5,
+                    if (!isPublisher)
+                      Text(
+                        operation.code,
+                        style: const TextStyle(
+                          color: green,
+                          fontWeight: FontWeight.w900,
+                          fontSize: 28,
+                          letterSpacing: 5,
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 10),
-                    OutlinedButton(
-                      onPressed: () => _confirmDelivery(context, operation),
-                      child: const Text('Comercio: confirmar entrega'),
-                    ),
+                    if (isPublisher) ...[
+                      const SizedBox(height: 10),
+                      OutlinedButton(
+                        onPressed: readOnlyPreview
+                            ? null
+                            : () => _confirmDelivery(context, operation),
+                        child: const Text('Confirmar entrega'),
+                      ),
+                    ],
                   ],
                 ],
               ),
@@ -2336,9 +2130,12 @@ class WithdrawalsPage extends StatelessWidget {
     );
   }
 
-  void _confirmDelivery(BuildContext context, Operation operation) {
+  Future<void> _confirmDelivery(
+    BuildContext context,
+    Operation operation,
+  ) async {
     final controller = TextEditingController();
-    showDialog(
+    final code = await showDialog<String>(
       context: context,
       builder: (_) => AlertDialog(
         title: const Text('Confirmar entrega'),
@@ -2355,29 +2152,49 @@ class WithdrawalsPage extends StatelessWidget {
             child: const Text('Cancelar'),
           ),
           FilledButton(
-            onPressed: () {
-              Navigator.pop(context);
-              onDeliver(operation, controller.text);
-            },
+            onPressed: () => Navigator.pop(context, controller.text.trim()),
             child: const Text('Confirmar'),
           ),
         ],
       ),
     );
+    controller.dispose();
+    if (code == null) return;
+    try {
+      await onDeliver(operation, code);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('Entrega confirmada.')));
+      }
+    } on FirebaseException catch (error) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(error.message ?? 'No se pudo confirmar.')),
+        );
+      }
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('No se pudo confirmar la entrega.')),
+        );
+      }
+    }
   }
 }
 
 class ProfilePage extends StatefulWidget {
   const ProfilePage({
     super.key,
-    required this.onReset,
     required this.onLogout,
     this.roleLabel = 'Usuario',
+    this.readOnlyPreview = false,
+    this.previewRoleLabel,
   });
 
-  final VoidCallback onReset;
   final VoidCallback onLogout;
   final String roleLabel;
+  final bool readOnlyPreview;
+  final String? previewRoleLabel;
 
   @override
   State<ProfilePage> createState() => _ProfilePageState();
@@ -2400,7 +2217,7 @@ class _ProfilePageState extends State<ProfilePage> {
     final user = FirebaseAuth.instance.currentUser;
     if (user == null) {
       setState(() {
-        fullName = 'Perfil de demostración';
+        fullName = '';
         role = widget.roleLabel;
         loading = false;
       });
@@ -2412,22 +2229,27 @@ class _ProfilePageState extends State<ProfilePage> {
         .doc(user.uid)
         .get();
     final data = snapshot.data();
+    final storedName = (data?['fullName'] as String?)?.trim() ?? '';
+    final authName = user.displayName?.trim() ?? '';
+    final accountEmail = (data?['email'] as String?) ?? user.email ?? '';
     if (!mounted) return;
     setState(() {
-      fullName = (data?['fullName'] as String?)?.trim().isNotEmpty == true
-          ? (data!['fullName'] as String).trim()
-          : (user.displayName?.trim().isNotEmpty == true
-                ? user.displayName!.trim()
-                : 'Usuario Ágape');
-      email = (data?['email'] as String?) ?? user.email ?? '';
-      role = switch (data?['role'] as String?) {
-        'cliente' => 'Cliente',
-        'restaurante' => 'Restaurante',
-        'banco' => 'Banco de alimentos',
-        'moderador' => 'Moderador',
-        'admin' => 'Administrador',
-        _ => 'Usuario',
-      };
+      fullName = storedName.isNotEmpty
+          ? storedName
+          : authName.isNotEmpty
+          ? authName
+          : accountEmail;
+      email = accountEmail;
+      role =
+          widget.previewRoleLabel ??
+          switch (data?['role'] as String?) {
+            'usuario' || 'cliente' => 'Usuario',
+            'restaurante' => 'Restaurante',
+            'banco' => 'Banco de alimentos',
+            'moderador' => 'Moderador',
+            'admin' => 'Administrador',
+            _ => 'Usuario',
+          };
       photoUrl = (data?['photoUrl'] as String?) ?? user.photoURL ?? '';
       loading = false;
     });
@@ -2439,7 +2261,7 @@ class _ProfilePageState extends State<ProfilePage> {
         .split(RegExp(r'\s+'))
         .where((word) => word.isNotEmpty)
         .toList();
-    if (words.isEmpty) return 'UA';
+    if (words.isEmpty) return '';
     if (words.length == 1) return words.first.substring(0, 1).toUpperCase();
     return '${words.first.substring(0, 1)}${words.last.substring(0, 1)}'
         .toUpperCase();
@@ -2530,6 +2352,17 @@ class _ProfilePageState extends State<ProfilePage> {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        if (widget.readOnlyPreview)
+          Card(
+            color: const Color(0xFFFFF3E0),
+            child: const Padding(
+              padding: EdgeInsets.all(14),
+              child: Text(
+                'La interfaz está en vista previa. Los datos personales que '
+                'aparecen aquí pertenecen a tu cuenta administrativa.',
+              ),
+            ),
+          ),
         Stack(
           alignment: Alignment.bottomRight,
           clipBehavior: Clip.none,
@@ -2542,33 +2375,36 @@ class _ProfilePageState extends State<ProfilePage> {
                     ? NetworkImage(photoUrl)
                     : null,
                 child: photoUrl.isEmpty
-                    ? Text(
-                        _initials,
-                        style: const TextStyle(
-                          color: green,
-                          fontWeight: FontWeight.w900,
-                          fontSize: 22,
-                        ),
-                      )
+                    ? fullName.isEmpty
+                          ? const Icon(Icons.person_outline, color: green)
+                          : Text(
+                              _initials,
+                              style: const TextStyle(
+                                color: green,
+                                fontWeight: FontWeight.w900,
+                                fontSize: 22,
+                              ),
+                            )
                     : null,
               ),
             ),
-            Positioned(
-              right: MediaQuery.of(context).size.width / 2 - 66,
-              child: CircleAvatar(
-                radius: 18,
-                backgroundColor: green,
-                child: IconButton(
-                  tooltip: 'Cambiar fotografía',
-                  onPressed: _pickAndUploadPhoto,
-                  icon: const Icon(
-                    Icons.camera_alt_outlined,
-                    size: 18,
-                    color: Colors.white,
+            if (!widget.readOnlyPreview)
+              Positioned(
+                right: MediaQuery.of(context).size.width / 2 - 66,
+                child: CircleAvatar(
+                  radius: 18,
+                  backgroundColor: green,
+                  child: IconButton(
+                    tooltip: 'Cambiar fotografía',
+                    onPressed: _pickAndUploadPhoto,
+                    icon: const Icon(
+                      Icons.camera_alt_outlined,
+                      size: 18,
+                      color: Colors.white,
+                    ),
                   ),
                 ),
               ),
-            ),
           ],
         ),
         const SizedBox(height: 12),
@@ -2585,36 +2421,370 @@ class _ProfilePageState extends State<ProfilePage> {
           style: const TextStyle(color: Colors.grey),
         ),
         const SizedBox(height: 24),
-        ListTile(
-          tileColor: Colors.white,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
+        if (!widget.readOnlyPreview) ...[
+          ListTile(
+            tileColor: Colors.white,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
+            leading: const Icon(Icons.edit_outlined, color: green),
+            title: const Text('Editar nombre'),
+            onTap: _editName,
           ),
-          leading: const Icon(Icons.edit_outlined, color: green),
-          title: const Text('Editar nombre'),
-          onTap: _editName,
-        ),
-        const SizedBox(height: 10),
-        ListTile(
-          tileColor: Colors.white,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
+          const SizedBox(height: 10),
+          ListTile(
+            tileColor: Colors.white,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
+            leading: const Icon(Icons.logout, color: Colors.red),
+            title: const Text('Cerrar sesión'),
+            onTap: widget.onLogout,
           ),
-          leading: const Icon(Icons.refresh, color: green),
-          title: const Text('Reiniciar demostración'),
-          onTap: widget.onReset,
-        ),
-        const SizedBox(height: 10),
-        ListTile(
-          tileColor: Colors.white,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-          ),
-          leading: const Icon(Icons.logout, color: Colors.red),
-          title: const Text('Cerrar sesión'),
-          onTap: widget.onLogout,
-        ),
+        ],
       ],
+    );
+  }
+}
+
+class _InstitutionalAccountsPage extends StatefulWidget {
+  @override
+  State<_InstitutionalAccountsPage> createState() =>
+      _InstitutionalAccountsPageState();
+}
+
+class _InstitutionalAccountsPageState
+    extends State<_InstitutionalAccountsPage> {
+  final _pendingAccounts = FirebaseFirestore.instance
+      .collection('users')
+      .where('status', isEqualTo: 'pendiente_revision')
+      .snapshots();
+  String? _processingUid;
+
+  Future<void> _approve(
+    QueryDocumentSnapshot<Map<String, dynamic>> account,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Aprobar cuenta'),
+        content: Text(
+          '¿Confirmas la aprobación de ${_accountName(account.data())}?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Aprobar'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    await _saveDecision(account, approved: true);
+  }
+
+  Future<void> _reject(
+    QueryDocumentSnapshot<Map<String, dynamic>> account,
+  ) async {
+    final controller = TextEditingController();
+    final reason = await showDialog<String>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: const Text('Rechazar cuenta'),
+          content: TextField(
+            controller: controller,
+            autofocus: true,
+            maxLines: 3,
+            maxLength: 1000,
+            decoration: const InputDecoration(
+              labelText: 'Motivo del rechazo',
+              hintText: 'Indica qué información debe corregirse.',
+            ),
+            onChanged: (_) => setDialogState(() {}),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              onPressed: controller.text.trim().isEmpty
+                  ? null
+                  : () => Navigator.pop(context, controller.text.trim()),
+              style: FilledButton.styleFrom(
+                backgroundColor: Colors.red.shade700,
+              ),
+              child: const Text('Rechazar'),
+            ),
+          ],
+        ),
+      ),
+    );
+    controller.dispose();
+    if (reason == null) return;
+    await _saveDecision(account, approved: false, reason: reason);
+  }
+
+  Future<void> _saveDecision(
+    QueryDocumentSnapshot<Map<String, dynamic>> account, {
+    required bool approved,
+    String reason = '',
+  }) async {
+    if (_processingUid != null) return;
+    final actor = FirebaseAuth.instance.currentUser;
+    if (actor == null) {
+      _showMessage('Tu sesión expiró. Vuelve a iniciar sesión.');
+      return;
+    }
+
+    setState(() => _processingUid = account.id);
+    try {
+      await account.reference.update({
+        'status': approved ? 'activo' : 'rechazado',
+        'reviewStatus': approved ? 'aprobado' : 'rechazado',
+        'reviewedBy': actor.uid,
+        'reviewedAt': FieldValue.serverTimestamp(),
+        'reviewReason': reason,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+      if (mounted) {
+        _showMessage(approved ? 'Cuenta aprobada.' : 'Cuenta rechazada.');
+      }
+    } on FirebaseException catch (error) {
+      if (mounted) {
+        _showMessage(error.message ?? 'No se pudo actualizar la solicitud.');
+      }
+    } finally {
+      if (mounted) setState(() => _processingUid = null);
+    }
+  }
+
+  void _showMessage(String message) {
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  String _accountName(Map<String, dynamic> data) {
+    final profile = data['profile'] is Map
+        ? Map<String, dynamic>.from(data['profile'] as Map)
+        : <String, dynamic>{};
+    final role = data['role'] as String?;
+    final organization = role == 'restaurante'
+        ? profile['businessName']
+        : profile['institutionName'];
+    return organization as String? ??
+        data['fullName'] as String? ??
+        data['email'] as String? ??
+        'Cuenta institucional';
+  }
+
+  @override
+  Widget build(
+    BuildContext context,
+  ) => StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+    stream: _pendingAccounts,
+    builder: (context, snapshot) {
+      if (snapshot.hasError) {
+        return Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Text(
+              'No se pudieron cargar las solicitudes: ${snapshot.error}',
+              textAlign: TextAlign.center,
+            ),
+          ),
+        );
+      }
+      if (!snapshot.hasData) {
+        return const Center(child: CircularProgressIndicator());
+      }
+
+      final accounts = snapshot.data!.docs
+          .where(
+            (account) =>
+                ['restaurante', 'banco'].contains(account.data()['role']),
+          )
+          .toList();
+
+      return ListView(
+        padding: const EdgeInsets.all(28),
+        children: [
+          Text(
+            'Cuentas institucionales',
+            style: Theme.of(context).textTheme.headlineMedium
+                ?.copyWith(color: green, fontWeight: FontWeight.w800),
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            'Revisa la información antes de habilitar publicaciones y retiros.',
+          ),
+          const SizedBox(height: 20),
+          if (accounts.isEmpty)
+            const Card(
+              child: Padding(
+                padding: EdgeInsets.all(24),
+                child: Text('No hay solicitudes pendientes de revisión.'),
+              ),
+            )
+          else
+            ...accounts.map(
+              (account) => _InstitutionalAccountCard(
+                account: account,
+                busy: _processingUid == account.id,
+                onApprove: () => _approve(account),
+                onReject: () => _reject(account),
+              ),
+            ),
+        ],
+      );
+    },
+  );
+}
+
+class _InstitutionalAccountCard extends StatelessWidget {
+  const _InstitutionalAccountCard({
+    required this.account,
+    required this.busy,
+    required this.onApprove,
+    required this.onReject,
+  });
+
+  final QueryDocumentSnapshot<Map<String, dynamic>> account;
+  final bool busy;
+  final VoidCallback onApprove;
+  final VoidCallback onReject;
+
+  @override
+  Widget build(BuildContext context) {
+    final data = account.data();
+    final profile = data['profile'] is Map
+        ? Map<String, dynamic>.from(data['profile'] as Map)
+        : <String, dynamic>{};
+    final role = data['role'] as String?;
+    final isRestaurant = role == 'restaurante';
+    final name = isRestaurant
+        ? profile['businessName'] as String? ?? 'Restaurante'
+        : profile['institutionName'] as String? ?? 'Banco de alimentos';
+    final verified = data['emailVerified'] == true;
+    final details = <(String, String)>[
+      ('Nombre legal', profile['legalName'] as String? ?? ''),
+      ('RFC', profile['taxId'] as String? ?? ''),
+      ('Responsable', profile['responsibleName'] as String? ?? ''),
+      ('Cargo', profile['responsiblePosition'] as String? ?? ''),
+      ('Teléfono', data['phone'] as String? ?? ''),
+      ('Dirección', profile['address'] as String? ?? ''),
+      ('Sitio o redes', profile['websiteOrSocialMedia'] as String? ?? ''),
+      ('Documento sanitario', profile['sanitaryDocument'] as String? ?? ''),
+    ].where((detail) => detail.$2.trim().isNotEmpty).toList();
+
+    return Card(
+      margin: const EdgeInsets.only(bottom: 14),
+      child: Padding(
+        padding: const EdgeInsets.all(18),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                CircleAvatar(
+                  backgroundColor: lime,
+                  foregroundColor: green,
+                  child: Icon(
+                    isRestaurant ? Icons.restaurant_outlined : Icons.food_bank,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        name,
+                        style: Theme.of(context).textTheme.titleLarge
+                            ?.copyWith(fontWeight: FontWeight.w700),
+                      ),
+                      Text(data['email'] as String? ?? ''),
+                      Text(
+                        isRestaurant ? 'Restaurante' : 'Banco de alimentos',
+                        style: const TextStyle(color: green),
+                      ),
+                    ],
+                  ),
+                ),
+                Chip(
+                  avatar: Icon(
+                    verified
+                        ? Icons.verified_outlined
+                        : Icons.mark_email_unread_outlined,
+                    size: 18,
+                  ),
+                  label: Text(
+                    verified ? 'Correo verificado' : 'Correo sin verificar',
+                  ),
+                  backgroundColor: verified ? lime : const Color(0xFFFFF3E0),
+                ),
+              ],
+            ),
+            if (details.isNotEmpty) ...[
+              const Divider(height: 28),
+              Wrap(
+                spacing: 28,
+                runSpacing: 12,
+                children: details
+                    .map(
+                      (detail) => SizedBox(
+                        width: 280,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              detail.$1,
+                              style: const TextStyle(
+                                color: Colors.grey,
+                                fontSize: 12,
+                              ),
+                            ),
+                            SelectableText(detail.$2),
+                          ],
+                        ),
+                      ),
+                    )
+                    .toList(),
+              ),
+            ],
+            const SizedBox(height: 18),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                OutlinedButton(
+                  onPressed: busy ? null : onReject,
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: Colors.red.shade700,
+                  ),
+                  child: const Text('Rechazar'),
+                ),
+                const SizedBox(width: 10),
+                FilledButton.icon(
+                  onPressed: busy || !verified ? null : onApprove,
+                  icon: busy
+                      ? const SizedBox.square(
+                          dimension: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.check),
+                  label: const Text('Aprobar'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -2626,10 +2796,7 @@ class AdminShell extends StatefulWidget {
     required this.offers,
     required this.operations,
     required this.reports,
-    required this.inventory,
-    required this.aidRequests,
-    required this.routes,
-    required this.onReset,
+    required this.onResolveReport,
     required this.onLogout,
   });
 
@@ -2637,10 +2804,8 @@ class AdminShell extends StatefulWidget {
   final List<Offer> offers;
   final List<Operation> operations;
   final List<Report> reports;
-  final List<InventoryLot> inventory;
-  final List<AidRequest> aidRequests;
-  final List<CollectionRoute> routes;
-  final VoidCallback onReset;
+  final Future<void> Function(Report report, bool blockOffer, String resolution)
+  onResolveReport;
   final VoidCallback onLogout;
 
   @override
@@ -2649,9 +2814,59 @@ class AdminShell extends StatefulWidget {
 
 class _AdminShellState extends State<AdminShell> {
   int selected = 0;
+  UserRole? previewRole;
+  int previewTab = 0;
+
+  void _notifyPreviewReadOnly() {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('La vista previa no permite realizar cambios.'),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
+    if (previewRole case final role?) {
+      return MobileShell(
+        role: role,
+        tab: previewTab,
+        offers: widget.offers,
+        operations: const [],
+        onTab: (value) => setState(() => previewTab = value),
+        onReserve: (_) async => _notifyPreviewReadOnly(),
+        onDeliver: (_, _) async => _notifyPreviewReadOnly(),
+        onAddPublication: ({
+          required String name,
+          required String category,
+          required String units,
+          required String allergens,
+          required String storage,
+          required String address,
+          required double kg,
+          required double price,
+          required double original,
+          required String status,
+        }) async => _notifyPreviewReadOnly(),
+        onAddReport: ({
+          required String offerId,
+          required String reason,
+          required String evidence,
+        }) async => _notifyPreviewReadOnly(),
+        onClosePublication: (_) async => _notifyPreviewReadOnly(),
+        onLogout: _notifyPreviewReadOnly,
+        readOnlyPreview: true,
+        onExitPreview: () => setState(() {
+          previewRole = null;
+          previewTab = 0;
+        }),
+        onPreviewRoleChanged: (role) => setState(() {
+          previewRole = role;
+          previewTab = 0;
+        }),
+      );
+    }
+
     final wide = MediaQuery.of(context).size.width >= 900;
     final items = widget.role == UserRole.moderador
         ? const [
@@ -2665,13 +2880,18 @@ class _AdminShellState extends State<AdminShell> {
             (Icons.inventory_2_outlined, 'Publicaciones'),
             (Icons.timeline_outlined, 'Trazabilidad'),
             (Icons.bar_chart_outlined, 'Indicadores'),
+            (Icons.approval_outlined, 'Cuentas institucionales'),
           ];
 
     final body = switch (selected) {
       1 =>
         widget.role == UserRole.moderador
             ? _OffersAdminPage(offers: widget.offers)
-            : _ReportPage(reports: widget.reports, offers: widget.offers),
+            : _ReportPage(
+                reports: widget.reports,
+                offers: widget.offers,
+                onResolve: widget.onResolveReport,
+              ),
       2 =>
         widget.role == UserRole.moderador
             ? _TracePage(operations: widget.operations, offers: widget.offers)
@@ -2681,9 +2901,14 @@ class _AdminShellState extends State<AdminShell> {
         offers: widget.offers,
         operations: widget.operations,
       ),
+      5 => _InstitutionalAccountsPage(),
       _ =>
         widget.role == UserRole.moderador
-            ? _ReportPage(reports: widget.reports, offers: widget.offers)
+            ? _ReportPage(
+                reports: widget.reports,
+                offers: widget.offers,
+                onResolve: widget.onResolveReport,
+              )
             : _AdminDashboard(
                 offers: widget.offers,
                 operations: widget.operations,
@@ -2704,6 +2929,28 @@ class _AdminShellState extends State<AdminShell> {
           ],
         ),
         actions: [
+          PopupMenuButton<UserRole>(
+            tooltip: 'Vista previa como otro tipo de usuario',
+            icon: const Icon(Icons.visibility_outlined),
+            onSelected: (role) => setState(() {
+              previewRole = role;
+              previewTab = 0;
+            }),
+            itemBuilder: (context) => const [
+              PopupMenuItem(
+                value: UserRole.usuario,
+                child: Text('Vista previa: Usuario'),
+              ),
+              PopupMenuItem(
+                value: UserRole.comercio,
+                child: Text('Vista previa: Restaurante'),
+              ),
+              PopupMenuItem(
+                value: UserRole.banco,
+                child: Text('Vista previa: Banco de alimentos'),
+              ),
+            ],
+          ),
           Container(
             margin: const EdgeInsets.only(right: 8),
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -2719,11 +2966,6 @@ class _AdminShellState extends State<AdminShell> {
                 fontWeight: FontWeight.w700,
               ),
             ),
-          ),
-          TextButton.icon(
-            onPressed: widget.onReset,
-            icon: const Icon(Icons.refresh),
-            label: const Text('Reiniciar'),
           ),
           TextButton.icon(
             onPressed: widget.onLogout,
@@ -2839,285 +3081,315 @@ class AppShell extends StatefulWidget {
 class _AppShellState extends State<AppShell> {
   UserRole? role;
   int tab = 0;
+  String _profileName = '';
   List<Offer> offers = [];
   List<Operation> operations = [];
   List<Report> reports = [];
-  List<InventoryLot> inventory = [];
-  List<AidRequest> aidRequests = [];
-  List<CollectionRoute> routes = [];
   bool loading = true;
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _offersSubscription;
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>?
+  _operationsSubscription;
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _reportsSubscription;
 
   @override
   void initState() {
     super.initState();
-    _load();
+    loading = false;
   }
 
-  List<Offer> seedOffers() => [
-    Offer(
-      id: 'of-pan',
-      name: 'Canasta de pan artesanal',
-      merchant: 'Panadería La Espiga',
-      category: 'Panadería',
-      units: '6 piezas variadas',
-      allergens: 'Gluten, huevo y leche',
-      storage: 'Lugar fresco y seco.',
-      address: 'Av. Independencia 112, Centro',
-      kg: 1.2,
-      price: 45,
-      original: 120,
-      distance: 0.8,
-      status: 'sale',
-      categoryCode: 0,
-    ),
-    Offer(
-      id: 'of-veg',
-      name: 'Verduras de la huerta',
-      merchant: 'Frutería Don Pepe',
-      category: 'Frutas y verduras',
-      units: '1 canasta de 3 kg',
-      allergens: 'Sin alérgenos declarados',
-      storage: 'Refrigerar y lavar antes de consumir.',
-      address: 'Calle Canal 245, Centro',
-      kg: 3,
-      price: 35,
-      original: 85,
-      distance: 1.2,
-      status: 'donation',
-      categoryCode: 1,
-    ),
-    Offer(
-      id: 'of-comida',
-      name: 'Comida casera para compartir',
-      merchant: 'Cocina Doña Rosa',
-      category: 'Comida preparada',
-      units: '2 porciones completas',
-      allergens: 'Puede contener leche y soya',
-      storage: 'Mantener refrigerada a 4 °C.',
-      address: 'Av. Salvador Díaz Mirón 328',
-      kg: 1.5,
-      price: 55,
-      original: 130,
-      distance: 1.5,
-      status: 'sale',
-      categoryCode: 2,
-    ),
-    Offer(
-      id: 'of-fruta',
-      name: 'Fruta fresca de temporada',
-      merchant: 'Mercado de la Huaca',
-      category: 'Frutas y verduras',
-      units: '1 lote de 2 kg',
-      allergens: 'Sin alérgenos declarados',
-      storage: 'Conservar fresca y lavar antes de consumir.',
-      address: 'Calle Víctimas del 25 de Junio 80',
-      kg: 2,
-      price: 30,
-      original: 75,
-      distance: 2.1,
-      status: 'sale',
-      categoryCode: 1,
-    ),
-    Offer(
-      id: 'of-lacteos',
-      name: 'Selección de lácteos',
-      merchant: 'Abarrotes El Puerto',
-      category: 'Lácteos',
-      units: '3 productos sellados',
-      allergens: 'Leche y derivados',
-      storage: 'Cadena de frío a 4 °C.',
-      address: 'Av. 20 de Noviembre 615',
-      kg: 1.4,
-      price: 40,
-      original: 110,
-      distance: 2.8,
-      status: 'donation',
-      categoryCode: 3,
-    ),
-  ];
+  @override
+  void dispose() {
+    _offersSubscription?.cancel();
+    _operationsSubscription?.cancel();
+    _reportsSubscription?.cancel();
+    super.dispose();
+  }
 
-  Future<void> _load() async {
-    final prefs = await SharedPreferences.getInstance();
-    final rawOffers = prefs.getString('agape_offers');
-    offers = rawOffers == null
-        ? seedOffers()
-        : (jsonDecode(rawOffers) as List)
-              .map((item) => Offer.fromJson(Map<String, dynamic>.from(item)))
+  Future<void> _cancelDataSubscriptions() async {
+    await _offersSubscription?.cancel();
+    await _operationsSubscription?.cancel();
+    await _reportsSubscription?.cancel();
+    _offersSubscription = null;
+    _operationsSubscription = null;
+    _reportsSubscription = null;
+  }
+
+  void _watchData(User user, UserRole selectedRole) {
+    final firestore = FirebaseFirestore.instance;
+    _offersSubscription = firestore
+        .collection('offers')
+        .snapshots()
+        .listen(
+          (snapshot) {
+            if (!mounted) return;
+            setState(() {
+              offers = snapshot.docs
+                  .map((doc) => Offer.fromJson({...doc.data(), 'id': doc.id}))
+                  .toList();
+            });
+          },
+          onError: (Object error) {
+            if (mounted) _snack('No se pudieron cargar las publicaciones.');
+          },
+        );
+
+    Query<Map<String, dynamic>> operationsQuery = firestore.collection(
+      'operations',
+    );
+    if (selectedRole == UserRole.usuario) {
+      operationsQuery = operationsQuery.where(
+        'requesterUid',
+        isEqualTo: user.uid,
+      );
+    } else if (selectedRole == UserRole.comercio ||
+        selectedRole == UserRole.banco) {
+      operationsQuery = operationsQuery.where(
+        'publisherUid',
+        isEqualTo: user.uid,
+      );
+    }
+    _operationsSubscription = operationsQuery.snapshots().listen(
+      (snapshot) {
+        if (!mounted) return;
+        setState(() {
+          operations = snapshot.docs
+              .map((doc) => Operation.fromJson({...doc.data(), 'id': doc.id}))
               .toList();
-    final rawOperations = prefs.getString('agape_operations');
-    if (rawOperations != null) {
-      operations = (jsonDecode(rawOperations) as List)
-          .map((item) => Operation.fromJson(Map<String, dynamic>.from(item)))
-          .toList();
-    }
-    setState(() => loading = false);
-  }
-
-  Future<void> _save() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
-      'agape_offers',
-      jsonEncode(offers.map((o) => o.toJson()).toList()),
+        });
+      },
+      onError: (Object error) {
+        if (mounted) _snack('No se pudieron cargar los retiros.');
+      },
     );
-    await prefs.setString(
-      'agape_operations',
-      jsonEncode(operations.map((o) => o.toJson()).toList()),
-    );
+
+    if (selectedRole == UserRole.admin || selectedRole == UserRole.moderador) {
+      _reportsSubscription = firestore
+          .collection('reports')
+          .snapshots()
+          .listen(
+            (snapshot) {
+              if (!mounted) return;
+              setState(() {
+                reports = snapshot.docs
+                    .map((doc) => Report.fromJson(doc.data(), doc.id))
+                    .toList();
+              });
+            },
+            onError: (Object error) {
+              if (mounted) _snack('No se pudieron cargar los reportes.');
+            },
+          );
+    }
   }
 
-  void reserve(Offer offer) {
-    if (!['sale', 'donation'].contains(offer.status)) {
-      _snack('Esta publicación ya no está disponible.');
-      return;
+  Future<void> reserve(Offer offer) async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null || !user.emailVerified) {
+      throw FirebaseAuthException(code: 'requires-recent-login');
     }
-    if (operations.any((op) => op.offerId == offer.id)) {
-      _snack('Esta publicación ya tiene un retiro activo.');
-      return;
-    }
-    final code = (100000 + Random().nextInt(900000)).toString();
-    final operation = Operation(
-      id: 'RES-${DateTime.now().millisecondsSinceEpoch}',
-      offerId: offer.id,
-      code: code,
-      kind: offer.status,
-      price: offer.status == 'sale' ? offer.price : 0,
-      status: 'pending',
-    );
-    setState(() {
-      operations.insert(0, operation);
-      offer.status = operation.kind == 'sale' ? 'reserved' : 'claimed';
+
+    final firestore = FirebaseFirestore.instance;
+    final offerRef = firestore.collection('offers').doc(offer.id);
+    final operationRef = firestore.collection('operations').doc();
+    final code = (100000 + Random.secure().nextInt(900000)).toString();
+    await firestore.runTransaction((transaction) async {
+      final snapshot = await transaction.get(offerRef);
+      final data = snapshot.data();
+      if (data == null ||
+          !['sale', 'donation'].contains(data['status']) ||
+          data['ownerUid'] == user.uid) {
+        throw FirebaseException(
+          plugin: 'cloud_firestore',
+          code: 'offer-unavailable',
+          message: 'Esta publicación ya no está disponible.',
+        );
+      }
+
+      final kind = data['status'] as String;
+      transaction.update(offerRef, {
+        'status': kind == 'sale' ? 'reserved' : 'claimed',
+        'reservedBy': user.uid,
+        'operationId': operationRef.id,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+      transaction.set(operationRef, {
+        'offerId': offer.id,
+        'code': code,
+        'kind': kind,
+        'price': kind == 'sale' ? data['price'] : 0,
+        'status': 'pending',
+        'requesterUid': user.uid,
+        'requesterName': _profileName,
+        'publisherUid': data['ownerUid'],
+        'publisherName': data['merchant'],
+        'createdAt': FieldValue.serverTimestamp(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
     });
-    _save();
   }
 
-  void deliver(Operation operation, String code) {
-    if (operation.status == 'delivered') {
-      _snack('Este retiro ya fue entregado.');
-      return;
-    }
-    if (operation.code != code) {
-      _snack('El código no coincide.');
-      return;
-    }
-    setState(() {
-      operation.status = 'delivered';
-      offers.firstWhere((o) => o.id == operation.offerId).status = 'delivered';
+  Future<void> deliver(Operation operation, String code) async {
+    final firestore = FirebaseFirestore.instance;
+    final operationRef = firestore.collection('operations').doc(operation.id);
+    final offerRef = firestore.collection('offers').doc(operation.offerId);
+    await firestore.runTransaction((transaction) async {
+      final operationSnapshot = await transaction.get(operationRef);
+      final offerSnapshot = await transaction.get(offerRef);
+      final operationData = operationSnapshot.data();
+      final offerData = offerSnapshot.data();
+      if (operationData == null ||
+          offerData == null ||
+          operationData['status'] != 'pending' ||
+          operationData['code'] != code ||
+          offerData['ownerUid'] != FirebaseAuth.instance.currentUser?.uid) {
+        throw FirebaseException(
+          plugin: 'cloud_firestore',
+          code: 'invalid-operation',
+          message: 'El código no coincide o el retiro ya no está disponible.',
+        );
+      }
+
+      transaction.update(operationRef, {
+        'status': 'delivered',
+        'submittedCode': code,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+      transaction.update(offerRef, {
+        'status': 'delivered',
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
     });
-    _save();
-    _snack('Entrega confirmada.');
   }
 
-  void reset() {
-    setState(() {
-      offers = seedOffers();
-      operations.clear();
-      reports.clear();
-      inventory.clear();
-      aidRequests.clear();
-      routes.clear();
+  Future<void> closePublication(Offer offer) async {
+    await FirebaseFirestore.instance.collection('offers').doc(offer.id).update({
+      'status': 'closed',
+      'updatedAt': FieldValue.serverTimestamp(),
     });
-    _save();
   }
 
-  void addPublication({
+  Future<void> addPublication({
     required String name,
     required String category,
     required String units,
+    required String allergens,
+    required String storage,
+    required String address,
     required double kg,
     required double price,
     required double original,
-  }) {
-    setState(() {
-      offers.insert(
-        0,
-        Offer(
-          id: 'OF-${DateTime.now().millisecondsSinceEpoch}',
-          name: name,
-          merchant: role == UserRole.comercio
-              ? 'Panadería La Espiga'
-              : 'Ágape Veracruz',
-          category: category,
-          units: units,
-          allergens: 'Consultar alérgenos',
-          storage: 'Lugar fresco y seco.',
-          address: 'Av. Independencia 112, Centro',
-          kg: kg,
-          price: price,
-          original: original,
-          distance: 0.8,
-          status: 'sale',
-          categoryCode: category == 'Panadería'
-              ? 0
-              : category == 'Comida preparada'
-              ? 2
-              : 1,
-        ),
-      );
+    required String status,
+  }) async {
+    final user = FirebaseAuth.instance.currentUser;
+    final currentRole = role;
+    if (user == null ||
+        currentRole == null ||
+        ![
+          UserRole.usuario,
+          UserRole.comercio,
+          UserRole.banco,
+        ].contains(currentRole)) {
+      throw FirebaseAuthException(code: 'permission-denied');
+    }
+    final profile = await AccountService().getProfile();
+    final publisherName = switch (currentRole) {
+      UserRole.comercio =>
+        profile?['profile']?['businessName'] as String? ?? _profileName,
+      UserRole.banco =>
+        profile?['profile']?['institutionName'] as String? ?? _profileName,
+      _ => _profileName,
+    };
+    final actualStatus =
+        currentRole == UserRole.usuario || currentRole == UserRole.banco
+        ? 'donation'
+        : status;
+    await FirebaseFirestore.instance.collection('offers').add({
+      'name': name,
+      'merchant': publisherName,
+      'category': category,
+      'units': units,
+      'allergens': allergens,
+      'storage': storage,
+      'address': address,
+      'kg': kg,
+      'price': actualStatus == 'sale' ? price : 0,
+      'original': actualStatus == 'sale' ? original : 0,
+      'status': actualStatus,
+      'categoryCode': category == 'Panadería'
+          ? 0
+          : category == 'Comida preparada'
+          ? 2
+          : category == 'Lácteos'
+          ? 3
+          : 1,
+      'ownerUid': user.uid,
+      'publisherRole':
+          profile?['role'] as String? ??
+          switch (currentRole) {
+            UserRole.usuario => 'usuario',
+            UserRole.comercio => 'restaurante',
+            UserRole.banco => 'banco',
+            _ => 'usuario',
+          },
+      'createdAt': FieldValue.serverTimestamp(),
+      'updatedAt': FieldValue.serverTimestamp(),
     });
-    _save();
   }
 
-  void advanceSale(Offer offer) {
-    setState(() => offer.status = 'donation');
-    _save();
-    _snack('Plazo vencido: la oferta pasó automáticamente a donación.');
-  }
-
-  void addAidRequest({
-    required String beneficiary,
-    required String detail,
-    required int people,
-  }) {
-    setState(() {
-      aidRequests.insert(
-        0,
-        AidRequest(
-          id: 'APO-${DateTime.now().millisecondsSinceEpoch}',
-          beneficiary: beneficiary,
-          detail: detail,
-          people: people,
-          status: 'pending',
-        ),
-      );
-    });
-  }
-
-  void addReport({
+  Future<void> addReport({
     required String offerId,
     required String reason,
     required String evidence,
-  }) {
-    setState(() {
-      reports.insert(
-        0,
-        Report(
-          id: 'REP-${DateTime.now().millisecondsSinceEpoch}',
-          offerId: offerId,
-          reason: reason,
-          evidence: evidence,
-        ),
+  }) async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null || reason.trim().isEmpty || evidence.trim().isEmpty) {
+      throw FirebaseException(
+        plugin: 'cloud_firestore',
+        code: 'invalid-argument',
+        message: 'Completa los detalles del reporte.',
       );
+    }
+    await FirebaseFirestore.instance.collection('reports').add({
+      'offerId': offerId,
+      'reason': reason.trim(),
+      'evidence': evidence.trim(),
+      'reporterUid': user.uid,
+      'status': 'pending',
+      'createdAt': FieldValue.serverTimestamp(),
+      'updatedAt': FieldValue.serverTimestamp(),
     });
   }
 
-  void addDirectDonation({
-    required String name,
-    required String origin,
-    required double kg,
-  }) {
-    setState(() {
-      inventory.insert(
-        0,
-        InventoryLot(
-          id: 'LOT-${DateTime.now().millisecondsSinceEpoch}',
-          name: name,
-          origin: origin,
-          kg: kg,
-          remaining: kg,
-          evidence: 'Recepción declarada apta para consumo.',
-        ),
+  Future<void> resolveReport(
+    Report report,
+    bool blockOffer,
+    String resolution,
+  ) async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null || resolution.trim().isEmpty) {
+      throw FirebaseException(
+        plugin: 'cloud_firestore',
+        code: 'invalid-argument',
+        message: 'Escribe el motivo de la resolución.',
       );
-    });
+    }
+    final batch = FirebaseFirestore.instance.batch();
+    batch.update(
+      FirebaseFirestore.instance.collection('reports').doc(report.id),
+      {
+        'status': 'resolved',
+        'resolution': resolution.trim(),
+        'resolvedBy': user.uid,
+        'updatedAt': FieldValue.serverTimestamp(),
+      },
+    );
+    if (blockOffer) {
+      batch.update(
+        FirebaseFirestore.instance.collection('offers').doc(report.offerId),
+        {'status': 'blocked', 'updatedAt': FieldValue.serverTimestamp()},
+      );
+    }
+    await batch.commit();
   }
 
   void _snack(String message) {
@@ -3166,16 +3438,38 @@ class _AppShellState extends State<AppShell> {
 
       final accountRole = data['role'] as String?;
       final status = data['status'] as String?;
-      if (accountRole != 'cliente' && status != 'activo') {
+      final isInternalRole =
+          accountRole == 'admin' || accountRole == 'moderador';
+      final isPublicUser = accountRole == 'usuario' || accountRole == 'cliente';
+      if (isInternalRole) {
+        final token = await user.getIdTokenResult(true);
+        if (token.claims?['role'] != accountRole) {
+          _snack('Tu cuenta no tiene permisos administrativos activos.');
+          await service.signOut();
+          return;
+        }
+      }
+      if (isPublicUser && status != 'activo') {
+        await service.firestore.collection('users').doc(user.uid).update({
+          'emailVerified': true,
+          'status': 'activo',
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+      } else if (['restaurante', 'banco'].contains(accountRole) &&
+          status != 'activo') {
+        final rejected = status == 'rechazado';
+        final reviewReason = data['reviewReason'] as String?;
         _snack(
-          'Tu cuenta institucional está pendiente de revisión administrativa.',
+          rejected
+              ? 'Tu solicitud fue rechazada. ${reviewReason?.isNotEmpty == true ? reviewReason : 'Comunícate con administración.'}'
+              : 'Tu cuenta institucional está pendiente de revisión administrativa.',
         );
         await service.signOut();
         return;
       }
 
       final selectedRole = switch (accountRole) {
-        'cliente' => UserRole.cliente,
+        'usuario' || 'cliente' => UserRole.usuario,
         'restaurante' => UserRole.comercio,
         'banco' => UserRole.banco,
         'moderador' => UserRole.moderador,
@@ -3187,8 +3481,39 @@ class _AppShellState extends State<AppShell> {
         await service.signOut();
         return;
       }
+      if (kIsWeb &&
+          ((!mobilePreview && !isInternalRole) ||
+              (mobilePreview && isInternalRole))) {
+        _snack(
+          mobilePreview
+              ? 'Las cuentas administrativas solo pueden entrar desde la web de administración.'
+              : 'La versión web es exclusiva para administradores y moderadores.',
+        );
+        await service.signOut();
+        return;
+      }
+
+      await _cancelDataSubscriptions();
+      final profile = data['profile'] as Map<String, dynamic>? ?? {};
+      _profileName = switch (selectedRole) {
+        UserRole.comercio =>
+          profile['businessName'] as String? ??
+              data['fullName'] as String? ??
+              user.displayName ??
+              '',
+        UserRole.banco =>
+          profile['institutionName'] as String? ??
+              data['fullName'] as String? ??
+              user.displayName ??
+              '',
+        _ => data['fullName'] as String? ?? user.displayName ?? '',
+      };
+      if (_profileName.trim().isEmpty) {
+        throw FirebaseAuthException(code: 'user-profile-missing');
+      }
       setState(() => role = selectedRole);
       tab = 0;
+      _watchData(user, selectedRole);
     } on FirebaseAuthException catch (error) {
       _snack(switch (error.code) {
         'invalid-credential' ||
@@ -3206,6 +3531,19 @@ class _AppShellState extends State<AppShell> {
     }
   }
 
+  Future<void> _logout() async {
+    await _cancelDataSubscriptions();
+    await AccountService().signOut();
+    if (!mounted) return;
+    setState(() {
+      role = null;
+      offers = [];
+      operations = [];
+      reports = [];
+      tab = 0;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     if (loading) {
@@ -3213,23 +3551,19 @@ class _AppShellState extends State<AppShell> {
     }
     if (role == null) {
       return LoginPage(
-        onLogin: (value) => setState(() => role = value),
         onCredentialsLogin: _credentialsLogin,
         onPasswordReset: _passwordReset,
       );
     }
 
-    if (kIsWeb && !mobilePreview && role != UserRole.cliente) {
+    if (role == UserRole.admin || role == UserRole.moderador) {
       return AdminShell(
         role: role!,
         offers: offers,
         operations: operations,
         reports: reports,
-        inventory: inventory,
-        aidRequests: aidRequests,
-        routes: routes,
-        onReset: reset,
-        onLogout: () => setState(() => role = null),
+        onResolveReport: resolveReport,
+        onLogout: _logout,
       );
     }
     return MobileShell(
@@ -3237,19 +3571,13 @@ class _AppShellState extends State<AppShell> {
       tab: tab,
       offers: offers,
       operations: operations,
-      inventory: inventory,
-      aidRequests: aidRequests,
-      routes: routes,
       onTab: (value) => setState(() => tab = value),
       onReserve: reserve,
       onDeliver: deliver,
       onAddPublication: addPublication,
-      onAdvanceSale: advanceSale,
-      onAddAidRequest: addAidRequest,
-      onAddDirectDonation: addDirectDonation,
       onAddReport: addReport,
-      onReset: reset,
-      onLogout: () => setState(() => role = null),
+      onClosePublication: closePublication,
+      onLogout: _logout,
     );
   }
 }

@@ -1,17 +1,17 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
-enum PublicAccountRole { cliente, restaurante, banco }
+enum PublicAccountRole { usuario, restaurante, banco }
 
 extension PublicAccountRoleData on PublicAccountRole {
   String get value => switch (this) {
-    PublicAccountRole.cliente => 'cliente',
+    PublicAccountRole.usuario => 'usuario',
     PublicAccountRole.restaurante => 'restaurante',
     PublicAccountRole.banco => 'banco',
   };
 
   String get label => switch (this) {
-    PublicAccountRole.cliente => 'Cliente',
+    PublicAccountRole.usuario => 'Usuario',
     PublicAccountRole.restaurante => 'Restaurante',
     PublicAccountRole.banco => 'Banco de alimentos',
   };
@@ -63,7 +63,7 @@ class AccountService {
       'fullName': data.fullName,
       'phone': data.phone,
       'role': data.role.value,
-      'status': data.role == PublicAccountRole.cliente
+      'status': data.role == PublicAccountRole.usuario
           ? 'correo_no_verificado'
           : 'pendiente_revision',
       'emailVerified': false,
@@ -105,7 +105,9 @@ class AccountService {
     final role = profile.data()?['role'] as String?;
     await firestore.collection('users').doc(user.uid).update({
       'emailVerified': true,
-      'status': role == 'cliente' ? 'activo' : 'pendiente_revision',
+      'status': role == 'usuario' || role == 'cliente'
+          ? 'activo'
+          : 'pendiente_revision',
       'updatedAt': FieldValue.serverTimestamp(),
     });
   }

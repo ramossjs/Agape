@@ -1,0 +1,31 @@
+{
+  "name": "agape-functions",
+  "private": true,
+  "engines": {
+    "node": "22"
+  },
+  "main": "lib/index.js",
+  "scripts": {
+    "build": "tsc",
+    "lint": "eslint --ext .ts src",
+    "bootstrap-admin": "node scripts/bootstrap-admin.cjs",
+    "test": "node --test test/*.test.cjs",
+    "test:rules": "cd .. && firebase emulators:exec --only firestore \"node functions/test/firestore_rules.test.cjs\"",
+    "test:emulator": "cd .. && firebase emulators:exec --only auth,firestore,functions \"npm --prefix functions test\""
+  },
+  "dependencies": {
+    "firebase-admin": "^14.5.1",
+    "firebase-functions": "^7.4.0"
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^5.0.2",
+    "@types/node": "^22.15.30",
+    "@typescript-eslint/eslint-plugin": "^8.38.0",
+    "@typescript-eslint/parser": "^8.38.0",
+    "eslint": "^8.57.1",
+    "typescript": "^5.8.3"
+  },
+  "overrides": {
+    "@grpc/grpc-js": "^1.14.7"
+  }
+}
