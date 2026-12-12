@@ -127,9 +127,22 @@ service cloud.firestore {
         && request.resource.data.storage is string
         && request.resource.data.address is string
         && request.resource.data.kg is number
-        && request.resource.data.kg > 0
+        && request.resource.data.kg >= 0
         && request.resource.data.price is number
         && request.resource.data.original is number
+        && (
+          !('imageUrls' in request.resource.data)
+          || (
+            request.resource.data.imageUrls is list
+            && request.resource.data.imageUrls.size() <= 5
+          )
+        )
+        && (
+          !('approximateLocation' in request.resource.data)
+          || (
+            request.resource.data.approximateLocation is latlng
+          )
+        )
         && (
           request.resource.data.status == 'donation'
           || (
@@ -174,6 +187,14 @@ service cloud.firestore {
           && getAfter(
             /databases/$(database)/documents/operations/$(request.resource.data.operationId)
           ).data.status == 'pending'
+          && (
+            resource.data.status != 'donation'
+            || hasDonationChat(
+              offerId,
+              request.auth.uid,
+              resource.data.ownerUid
+            )
+          )
         || activePublicAccount()
           && resource.data.ownerUid == request.auth.uid
           && resource.data.status in ['reserved', 'claimed']
@@ -214,7 +235,15 @@ service cloud.firestore {
           == (request.resource.data.kind == 'sale' ? 'reserved' : 'claimed')
         && getAfter(
           /databases/$(database)/documents/offers/$(request.resource.data.offerId)
-        ).data.ownerUid == request.resource.data.publisherUid;
+        ).data.ownerUid == request.resource.data.publisherUid
+        && (
+          request.resource.data.kind != 'donation'
+          || hasDonationChat(
+            request.resource.data.offerId,
+            request.auth.uid,
+            request.resource.data.publisherUid
+          )
+        );
 
       allow update: if activePublicAccount()
         && resource.data.publisherUid == request.auth.uid
@@ -251,6 +280,147 @@ service cloud.firestore {
           .hasOnly(['status', 'resolution', 'resolvedBy', 'updatedAt']);
 
       allow delete: if isAdmin();
+    }
+
+    function chatMember(chat) {
+      return signedIn() && request.auth.uid in chat.participantUids;
+    }
+
+    function hasDonationChat(offerId, buyerUid, sellerUid) {
+      let chat = getAfter(
+        /databases/$(database)/documents/chats/$(offerId + '_' + buyerUid)
+      ).data;
+      return chat.offerId == offerId
+        && chat.buyerUid == buyerUid
+        && chat.sellerUid == sellerUid;
+    }
+
+    match /chats/{chatId} {
+      allow create: if activePublicAccount()
+        && request.resource.data.keys().hasOnly([
+          'offerId',
+          'offerName',
+          'offerImageUrl',
+          'buyerUid',
+          'sellerUid',
+          'buyerName',
+          'sellerName',
+          'participantUids',
+          'lastMessage',
+          'lastMessageBy',
+          'lastMessageId',
+          'createdAt',
+          'updatedAt'
+        ])
+        && request.resource.data.keys().hasAll([
+          'offerId',
+          'offerName',
+          'offerImageUrl',
+          'buyerUid',
+          'sellerUid',
+          'buyerName',
+          'sellerName',
+          'participantUids',
+          'lastMessage',
+          'lastMessageBy',
+          'lastMessageId',
+          'createdAt',
+          'updatedAt'
+        ])
+        && request.resource.data.offerId is string
+        && request.resource.data.buyerUid == request.auth.uid
+        && request.resource.data.sellerUid is string
+        && request.resource.data.sellerUid != request.auth.uid
+        && request.resource.data.participantUids is list
+        && request.resource.data.participantUids.size() == 2
+        && request.resource.data.participantUids.hasAll([
+          request.auth.uid,
+          request.resource.data.sellerUid
+        ])
+        && request.resource.data.offerName is string
+        && request.resource.data.offerName.size() <= 200
+        && request.resource.data.offerImageUrl is string
+        && request.resource.data.offerImageUrl.size() <= 2048
+        && request.resource.data.buyerName is string
+        && request.resource.data.buyerName.size() <= 100
+        && request.resource.data.sellerName is string
+        && request.resource.data.sellerName.size() <= 100
+        && request.resource.data.lastMessage == ''
+        && request.resource.data.lastMessageBy == ''
+        && request.resource.data.lastMessageId == ''
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && get(
+          /databases/$(database)/documents/offers/$(request.resource.data.offerId)
+        ).data.ownerUid == request.resource.data.sellerUid
+        && get(
+          /databases/$(database)/documents/offers/$(request.resource.data.offerId)
+        ).data.status in ['sale', 'donation']
+        && get(
+          /databases/$(database)/documents/users/$(request.resource.data.sellerUid)
+        ).data.status == 'activo';
+
+      allow read: if (
+        resource == null
+        && signedIn()
+        && chatId.matches('^.*_' + request.auth.uid + '$')
+      ) || chatMember(resource.data);
+
+      allow update: if activePublicAccount()
+        && chatMember(resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly([
+            'lastMessage',
+            'lastMessageBy',
+            'lastMessageId',
+            'updatedAt'
+          ])
+        && request.resource.data.lastMessage is string
+        && request.resource.data.lastMessage.size() > 0
+        && request.resource.data.lastMessage.size() <= 2000
+        && request.resource.data.lastMessageBy == request.auth.uid
+        && request.resource.data.lastMessageId is string
+        && request.resource.data.lastMessageId.size() > 0
+        && request.resource.data.updatedAt == request.time
+        && getAfter(
+          /databases/$(database)/documents/chats/$(chatId)/messages/$(request.resource.data.lastMessageId)
+        ).data.senderUid == request.auth.uid
+        && getAfter(
+          /databases/$(database)/documents/chats/$(chatId)/messages/$(request.resource.data.lastMessageId)
+        ).data.text == request.resource.data.lastMessage
+        && getAfter(
+          /databases/$(database)/documents/chats/$(chatId)/messages/$(request.resource.data.lastMessageId)
+        ).data.createdAt == request.time;
+
+      allow delete: if false;
+
+      match /messages/{messageId} {
+        allow read: if chatMember(
+          get(/databases/$(database)/documents/chats/$(chatId)).data
+        );
+
+        allow create: if activePublicAccount()
+          && chatMember(
+            get(/databases/$(database)/documents/chats/$(chatId)).data
+          )
+          && request.resource.data.keys().hasOnly([
+            'senderUid',
+            'text',
+            'createdAt'
+          ])
+          && request.resource.data.keys().hasAll([
+            'senderUid',
+            'text',
+            'createdAt'
+          ])
+          && request.resource.data.senderUid == request.auth.uid
+          && request.resource.data.text is string
+          && request.resource.data.text.size() > 0
+          && request.resource.data.text.size() <= 2000
+          && request.resource.data.createdAt == request.time;
+
+        allow update, delete: if false;
+      }
     }
 
     match /{document=**} {

@@ -7,7 +7,11 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:latlong2/latlong.dart';
 
 import 'account_service.dart';
 import 'firebase_options.dart';
@@ -27,6 +31,8 @@ const orange = Color(0xFFEE8D42);
 bool get mobilePreview =>
     !kIsWeb || Uri.base.queryParameters['mode'] == 'mobile';
 
+double _roundCoordinate(double coordinate) => (coordinate * 100).round() / 100;
+
 enum UserRole { usuario, comercio, banco, admin, moderador }
 
 class Offer {
@@ -34,6 +40,8 @@ class Offer {
   final double kg, price, original;
   final int categoryCode;
   final String ownerUid;
+  final List<String> imageUrls;
+  final GeoPoint? approximateLocation;
   String status;
 
   Offer({
@@ -51,6 +59,8 @@ class Offer {
     required this.status,
     required this.categoryCode,
     required this.ownerUid,
+    this.imageUrls = const [],
+    this.approximateLocation,
   });
 
   Map<String, dynamic> toJson() => {
@@ -68,25 +78,51 @@ class Offer {
     'status': status,
     'categoryCode': categoryCode,
     'ownerUid': ownerUid,
+    'imageUrls': imageUrls,
+    if (approximateLocation != null) 'approximateLocation': approximateLocation,
   };
 
   factory Offer.fromJson(Map<String, dynamic> json) => Offer(
-    id: json['id'],
-    name: json['name'],
-    merchant: json['merchant'],
-    category: json['category'],
-    units: json['units'],
-    allergens: json['allergens'],
-    storage: json['storage'],
-    address: json['address'],
-    kg: (json['kg'] as num).toDouble(),
-    price: (json['price'] as num).toDouble(),
-    original: (json['original'] as num).toDouble(),
-    status: json['status'],
-    categoryCode: json['categoryCode'] ?? 0,
-    ownerUid: json['ownerUid'] ?? '',
+    id: json['id'] as String? ?? '',
+    name: json['name'] as String? ?? '',
+    merchant: json['merchant'] as String? ?? '',
+    category: json['category'] as String? ?? '',
+    units: json['units'] as String? ?? '',
+    allergens: json['allergens'] as String? ?? '',
+    storage: json['storage'] as String? ?? '',
+    address: json['address'] as String? ?? '',
+    kg: (json['kg'] as num? ?? 0).toDouble(),
+    price: (json['price'] as num? ?? 0).toDouble(),
+    original: (json['original'] as num? ?? 0).toDouble(),
+    status: json['status'] as String? ?? '',
+    categoryCode: json['categoryCode'] as int? ?? 0,
+    ownerUid: json['ownerUid'] as String? ?? '',
+    imageUrls: const [],
+    approximateLocation: json['approximateLocation'] as GeoPoint?,
   );
 }
+
+Map<String, dynamic> _newChatData({
+  required Offer offer,
+  required String buyerUid,
+  required String sellerUid,
+  required String buyerName,
+  required String sellerName,
+}) => {
+  'offerId': offer.id,
+  'offerName': offer.name,
+  'offerImageUrl': offer.imageUrls.firstOrNull ?? '',
+  'buyerUid': buyerUid,
+  'sellerUid': sellerUid,
+  'buyerName': buyerName,
+  'sellerName': sellerName,
+  'participantUids': [buyerUid, sellerUid],
+  'lastMessage': '',
+  'lastMessageBy': '',
+  'lastMessageId': '',
+  'createdAt': FieldValue.serverTimestamp(),
+  'updatedAt': FieldValue.serverTimestamp(),
+};
 
 class Operation {
   final String id, offerId, code, kind;
@@ -473,7 +509,7 @@ class _AdminDashboard extends StatelessWidget {
             _StatCard(
               Icons.eco,
               '${kg.toStringAsFixed(1)} kg',
-              'Impacto entregado',
+              'Kg reportados en entregas',
             ),
           ],
         ),
@@ -557,7 +593,11 @@ class _OffersAdminPage extends StatelessWidget {
                       DataCell(Text(offer.merchant)),
                       DataCell(Text(offer.category)),
                       DataCell(Text(offer.status)),
-                      DataCell(Text('${offer.kg} kg')),
+                      DataCell(
+                        Text(
+                          offer.kg > 0 ? '${offer.kg} kg' : 'No especificado',
+                        ),
+                      ),
                     ],
                   ),
                 )
@@ -733,7 +773,7 @@ class _IndicatorsPage extends StatelessWidget {
             _StatCard(
               Icons.eco_outlined,
               '${kg.toStringAsFixed(1)} kg',
-              'Alimentos rescatados',
+              'Kg reportados',
             ),
             _StatCard(
               Icons.shopping_bag_outlined,
@@ -873,6 +913,7 @@ class MobileShell extends StatelessWidget {
     required this.onAddPublication,
     required this.onAddReport,
     required this.onClosePublication,
+    required this.onStartChat,
     required this.onLogout,
     this.readOnlyPreview = false,
     this.onExitPreview,
@@ -897,6 +938,8 @@ class MobileShell extends StatelessWidget {
     required double price,
     required double original,
     required String status,
+    required List<String> imageUrls,
+    required GeoPoint? approximateLocation,
   })
   onAddPublication;
   final Future<void> Function({
@@ -906,6 +949,7 @@ class MobileShell extends StatelessWidget {
   })
   onAddReport;
   final Future<void> Function(Offer) onClosePublication;
+  final Future<void> Function(Offer) onStartChat;
   final VoidCallback onLogout;
   final bool readOnlyPreview;
   final VoidCallback? onExitPreview;
@@ -927,6 +971,7 @@ class MobileShell extends StatelessWidget {
           offers: offers,
           onReserve: onReserve,
           onReport: onAddReport,
+          onStartChat: onStartChat,
           readOnlyPreview: readOnlyPreview,
         ),
         CommercePublicationsPage(
@@ -943,6 +988,7 @@ class MobileShell extends StatelessWidget {
           onDeliver: onDeliver,
           readOnlyPreview: readOnlyPreview,
         ),
+        _ChatInboxPage(onDeliver: onDeliver, readOnlyPreview: readOnlyPreview),
         ProfilePage(
           onLogout: onLogout,
           roleLabel: 'Usuario',
@@ -962,6 +1008,10 @@ class MobileShell extends StatelessWidget {
         NavigationDestination(
           icon: Icon(Icons.receipt_long_outlined),
           label: 'Mis retiros',
+        ),
+        NavigationDestination(
+          icon: Icon(Icons.chat_bubble_outline),
+          label: 'Chats',
         ),
         NavigationDestination(
           icon: Icon(Icons.person_outline),
@@ -989,6 +1039,7 @@ class MobileShell extends StatelessWidget {
           onDeliver: onDeliver,
           readOnlyPreview: readOnlyPreview,
         ),
+        _ChatInboxPage(onDeliver: onDeliver, readOnlyPreview: readOnlyPreview),
         ProfilePage(
           onLogout: onLogout,
           roleLabel: 'Comercio',
@@ -1010,6 +1061,10 @@ class MobileShell extends StatelessWidget {
           label: 'Entregas',
         ),
         NavigationDestination(
+          icon: Icon(Icons.chat_bubble_outline),
+          label: 'Chats',
+        ),
+        NavigationDestination(
           icon: Icon(Icons.store_outlined),
           label: 'Establecimiento',
         ),
@@ -1021,6 +1076,7 @@ class MobileShell extends StatelessWidget {
           offers: offers,
           onReserve: onReserve,
           onReport: onAddReport,
+          onStartChat: onStartChat,
           readOnlyPreview: readOnlyPreview,
         ),
         CommercePublicationsPage(
@@ -1037,6 +1093,7 @@ class MobileShell extends StatelessWidget {
           onDeliver: onDeliver,
           readOnlyPreview: readOnlyPreview,
         ),
+        _ChatInboxPage(onDeliver: onDeliver, readOnlyPreview: readOnlyPreview),
         ProfilePage(
           onLogout: onLogout,
           roleLabel: 'Banco de alimentos',
@@ -1060,6 +1117,10 @@ class MobileShell extends StatelessWidget {
         NavigationDestination(
           icon: Icon(Icons.receipt_long_outlined),
           label: 'Retiros',
+        ),
+        NavigationDestination(
+          icon: Icon(Icons.chat_bubble_outline),
+          label: 'Chats',
         ),
         NavigationDestination(
           icon: Icon(Icons.person_outline),
@@ -1239,7 +1300,7 @@ class RoleDashboardPage extends StatelessWidget {
             ),
             _MobileStat(
               kg.toStringAsFixed(1),
-              'Kilos rescatados',
+              'Kg reportados',
               Icons.eco_outlined,
             ),
           ],
@@ -1308,6 +1369,8 @@ class CommercePublicationsPage extends StatelessWidget {
     required double price,
     required double original,
     required String status,
+    required List<String> imageUrls,
+    required GeoPoint? approximateLocation,
   })
   onAdd;
   final Future<void> Function(Offer) onClosePublication;
@@ -1327,6 +1390,7 @@ class CommercePublicationsPage extends StatelessWidget {
     var status = role == UserRole.usuario || role == UserRole.banco
         ? 'donation'
         : 'sale';
+    GeoPoint? approximateLocation;
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -1402,11 +1466,58 @@ class CommercePublicationsPage extends StatelessWidget {
                     labelText: 'Dirección para recoger',
                   ),
                 ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    final selectedLocation = await showDialog<LatLng>(
+                      context: context,
+                      builder: (_) => _ApproximateLocationPicker(
+                        initialLocation: approximateLocation,
+                      ),
+                    );
+                    if (selectedLocation != null) {
+                      setSheetState(
+                        () => approximateLocation = GeoPoint(
+                          _roundCoordinate(selectedLocation.latitude),
+                          _roundCoordinate(selectedLocation.longitude),
+                        ),
+                      );
+                    }
+                  },
+                  icon: const Icon(Icons.location_on_outlined),
+                  label: Text(
+                    approximateLocation == null
+                        ? 'Elegir ubicación aproximada (opcional)'
+                        : 'Ubicación aproximada seleccionada',
+                  ),
+                ),
+                const Text(
+                  'Se guarda redondeada para mostrar solo una zona cercana, '
+                  'no tu punto exacto.',
+                  style: TextStyle(color: Colors.grey, fontSize: 12),
+                ),
+                const SizedBox(height: 8),
                 TextField(
                   controller: kg,
-                  keyboardType: TextInputType.number,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  inputFormatters: [
+                    TextInputFormatter.withFunction(
+                      (oldValue, newValue) =>
+                          RegExp(r'^\d*\.?\d*$').hasMatch(newValue.text)
+                          ? newValue
+                          : oldValue,
+                    ),
+                  ],
                   decoration: const InputDecoration(
-                    labelText: 'Peso aproximado (kg)',
+                    labelText: 'Peso aproximado (kg, opcional)',
+                    suffixIcon: Tooltip(
+                      message:
+                          'Opcional. Si lo ingresas, usa solo números; '
+                          'puedes escribir decimales con punto.',
+                      child: Icon(Icons.info_outline),
+                    ),
                   ),
                 ),
                 if (role != UserRole.usuario && role != UserRole.banco)
@@ -1449,7 +1560,9 @@ class CommercePublicationsPage extends StatelessWidget {
                   width: double.infinity,
                   child: FilledButton(
                     onPressed: () async {
-                      final kgValue = double.tryParse(kg.text);
+                      final kgValue = kg.text.trim().isEmpty
+                          ? 0.0
+                          : double.tryParse(kg.text.trim());
                       final priceValue = status == 'sale'
                           ? double.tryParse(price.text)
                           : 0.0;
@@ -1462,7 +1575,8 @@ class CommercePublicationsPage extends StatelessWidget {
                           storage.text.trim().isEmpty ||
                           address.text.trim().isEmpty ||
                           kgValue == null ||
-                          kgValue <= 0 ||
+                          !kgValue.isFinite ||
+                          kgValue < 0 ||
                           priceValue == null ||
                           originalValue == null ||
                           priceValue < 0 ||
@@ -1473,7 +1587,8 @@ class CommercePublicationsPage extends StatelessWidget {
                         ScaffoldMessenger.of(context).showSnackBar(
                           const SnackBar(
                             content: Text(
-                              'Revisa los datos de la publicación.',
+                              'Revisa los datos. El peso es opcional; '
+                              'si lo ingresas, usa solo números.',
                             ),
                           ),
                         );
@@ -1492,6 +1607,8 @@ class CommercePublicationsPage extends StatelessWidget {
                           price: priceValue,
                           original: originalValue,
                           status: status,
+                          imageUrls: const [],
+                          approximateLocation: approximateLocation,
                         );
                         if (pageContext.mounted) {
                           ScaffoldMessenger.of(pageContext).showSnackBar(
@@ -1630,6 +1747,7 @@ class CatalogPage extends StatefulWidget {
     required this.offers,
     required this.onReserve,
     required this.onReport,
+    required this.onStartChat,
     this.readOnlyPreview = false,
   });
   final List<Offer> offers;
@@ -1640,6 +1758,7 @@ class CatalogPage extends StatefulWidget {
     required String evidence,
   })
   onReport;
+  final Future<void> Function(Offer) onStartChat;
   final bool readOnlyPreview;
 
   @override
@@ -1764,15 +1883,24 @@ class _CatalogPageState extends State<CatalogPage> {
                         color: lime,
                         borderRadius: BorderRadius.circular(12),
                       ),
-                      child: Icon(
-                        offer.categoryCode == 0
-                            ? Icons.bakery_dining
-                            : offer.categoryCode == 2
-                            ? Icons.restaurant
-                            : Icons.eco,
-                        color: green,
-                        size: 36,
-                      ),
+                      child: offer.imageUrls.isEmpty
+                          ? Icon(
+                              offer.categoryCode == 0
+                                  ? Icons.bakery_dining
+                                  : offer.categoryCode == 2
+                                  ? Icons.restaurant
+                                  : Icons.eco,
+                              color: green,
+                              size: 36,
+                            )
+                          : Image.network(
+                              offer.imageUrls.first,
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, _, _) => const Icon(
+                                Icons.broken_image_outlined,
+                                color: green,
+                              ),
+                            ),
                     ),
                     const SizedBox(width: 14),
                     Expanded(
@@ -1823,99 +1951,14 @@ class _CatalogPageState extends State<CatalogPage> {
   }
 
   void _showDetail(BuildContext context, Offer offer) {
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      builder: (_) => Padding(
-        padding: EdgeInsets.only(
-          left: 22,
-          right: 22,
-          top: 22,
-          bottom: MediaQuery.of(context).viewInsets.bottom + 22,
-        ),
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                offer.name,
-                style: Theme.of(context).textTheme.headlineSmall
-                    ?.copyWith(fontWeight: FontWeight.w800),
-              ),
-              const SizedBox(height: 8),
-              Text(offer.merchant),
-              const Divider(height: 28),
-              _DetailRow('Cantidad', offer.units),
-              _DetailRow('Peso', '${offer.kg} kg'),
-              _DetailRow('Alérgenos', offer.allergens),
-              _DetailRow('Conservación', offer.storage),
-              _DetailRow('Retiro', offer.address),
-              const SizedBox(height: 18),
-              SizedBox(
-                width: double.infinity,
-                child: FilledButton(
-                  onPressed:
-                      !widget.readOnlyPreview &&
-                          ['sale', 'donation'].contains(offer.status)
-                      ? () async {
-                          Navigator.pop(context);
-                          try {
-                            await widget.onReserve(offer);
-                            if (context.mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text('Retiro reservado.'),
-                                ),
-                              );
-                            }
-                          } on FirebaseException catch (error) {
-                            if (context.mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  content: Text(
-                                    error.message ??
-                                        'No se pudo reservar el alimento.',
-                                  ),
-                                ),
-                              );
-                            }
-                          } catch (_) {
-                            if (context.mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text(
-                                    'Esta publicación ya no está disponible.',
-                                  ),
-                                ),
-                              );
-                            }
-                          }
-                        }
-                      : null,
-                  child: Text(
-                    widget.readOnlyPreview
-                        ? 'Solo lectura'
-                        : offer.status == 'donation'
-                        ? 'Reclamar donación'
-                        : 'Reservar por \$${offer.price.toStringAsFixed(0)}',
-                  ),
-                ),
-              ),
-              if (!widget.readOnlyPreview)
-                Align(
-                  alignment: Alignment.center,
-                  child: TextButton.icon(
-                    onPressed: () {
-                      Navigator.pop(context);
-                      _report(context, offer);
-                    },
-                    icon: const Icon(Icons.flag_outlined),
-                    label: const Text('Reportar publicación'),
-                  ),
-                ),
-            ],
-          ),
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => _OfferDetailPage(
+          offer: offer,
+          readOnlyPreview: widget.readOnlyPreview,
+          onReserve: () => widget.onReserve(offer),
+          onStartChat: () => widget.onStartChat(offer),
+          onReport: () => _report(context, offer),
         ),
       ),
     );
@@ -2018,6 +2061,545 @@ class _DetailRow extends StatelessWidget {
       ],
     ),
   );
+}
+
+class _OfferDetailPage extends StatelessWidget {
+  const _OfferDetailPage({
+    required this.offer,
+    required this.readOnlyPreview,
+    required this.onReserve,
+    required this.onStartChat,
+    required this.onReport,
+  });
+
+  final Offer offer;
+  final bool readOnlyPreview;
+  final Future<void> Function() onReserve;
+  final Future<void> Function() onStartChat;
+  final Future<void> Function() onReport;
+
+  Future<void> _runAction(
+    BuildContext context,
+    Future<void> Function() action, {
+    required String successMessage,
+  }) async {
+    try {
+      await action();
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(successMessage)));
+      }
+    } on FirebaseException catch (error) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(error.message ?? 'No se pudo completar.')),
+        );
+      }
+    } catch (error) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('No se pudo completar: $error')));
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(
+      title: Text(offer.name),
+      backgroundColor: Colors.white,
+      surfaceTintColor: Colors.white,
+    ),
+    body: LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth >= 900) {
+          return Padding(
+            padding: const EdgeInsets.all(24),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(
+                  flex: 6,
+                  child: _OfferImageGallery(imageUrls: offer.imageUrls),
+                ),
+                const SizedBox(width: 28),
+                Expanded(flex: 5, child: _details(context, isWide: true)),
+              ],
+            ),
+          );
+        }
+
+        return ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            SizedBox(
+              height: min(constraints.maxHeight * 0.42, 380),
+              child: _OfferImageGallery(imageUrls: offer.imageUrls),
+            ),
+            const SizedBox(height: 18),
+            _details(context, isWide: false),
+          ],
+        );
+      },
+    ),
+  );
+
+  Widget _details(BuildContext context, {required bool isWide}) {
+    final canInteract =
+        !readOnlyPreview &&
+        ['sale', 'donation'].contains(offer.status) &&
+        offer.ownerUid != FirebaseAuth.instance.currentUser?.uid;
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          offer.name,
+          style: Theme.of(context).textTheme.headlineMedium
+              ?.copyWith(color: green, fontWeight: FontWeight.w800),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          offer.merchant,
+          style: Theme.of(context).textTheme.titleMedium
+              ?.copyWith(color: Colors.black54),
+        ),
+        const SizedBox(height: 14),
+        Chip(
+          avatar: Icon(
+            offer.status == 'donation'
+                ? Icons.volunteer_activism_outlined
+                : Icons.sell_outlined,
+            color: green,
+          ),
+          label: Text(
+            offer.status == 'donation'
+                ? 'Donación gratuita'
+                : offer.status == 'sale'
+                ? 'Precio reducido'
+                : offer.status,
+          ),
+          backgroundColor: lime,
+        ),
+        if (offer.status == 'sale') ...[
+          const SizedBox(height: 4),
+          Text(
+            '\$${offer.price.toStringAsFixed(2)} MXN',
+            style: Theme.of(context).textTheme.headlineSmall
+                ?.copyWith(color: green, fontWeight: FontWeight.w800),
+          ),
+        ],
+        const Divider(height: 28),
+        _DetailRow('Cantidad', offer.units),
+        _DetailRow(
+          'Peso aproximado',
+          offer.kg > 0 ? '${offer.kg} kg' : 'No especificado',
+        ),
+        _DetailRow('Categoría', offer.category),
+        _DetailRow('Alérgenos', offer.allergens),
+        _DetailRow('Conservación', offer.storage),
+        _DetailRow('Punto de retiro', offer.address),
+        const SizedBox(height: 10),
+        Text(
+          'Zona aproximada del publicador',
+          style: Theme.of(context).textTheme.titleMedium
+              ?.copyWith(fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(height: 8),
+        _ApproximateLocationMap(location: offer.approximateLocation),
+        if (readOnlyPreview) ...[
+          const SizedBox(height: 16),
+          const Text(
+            'Vista previa: las acciones están deshabilitadas.',
+            style: TextStyle(color: Colors.black54),
+          ),
+        ],
+        const SizedBox(height: 18),
+        if (canInteract) ...[
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              onPressed: () => _runAction(
+                context,
+                onReserve,
+                successMessage: 'Retiro reservado.',
+              ),
+              icon: const Icon(Icons.volunteer_activism_outlined),
+              label: Text(
+                offer.status == 'donation'
+                    ? 'Reclamar donación'
+                    : 'Reservar por \$${offer.price.toStringAsFixed(2)}',
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              onPressed: () => _runAction(
+                context,
+                onStartChat,
+                successMessage: 'Abriendo conversación…',
+              ),
+              icon: const Icon(Icons.chat_bubble_outline),
+              label: const Text('Contactar al publicador'),
+            ),
+          ),
+          Align(
+            alignment: Alignment.center,
+            child: TextButton.icon(
+              onPressed: () => _runAction(
+                context,
+                onReport,
+                successMessage: 'Reporte enviado a moderación.',
+              ),
+              icon: const Icon(Icons.flag_outlined),
+              label: const Text('Reportar publicación'),
+            ),
+          ),
+        ] else if (offer.ownerUid ==
+            FirebaseAuth.instance.currentUser?.uid) ...[
+          const Text('Esta es tu propia publicación.'),
+        ],
+      ],
+    );
+
+    if (!isWide) return content;
+    return SingleChildScrollView(child: content);
+  }
+}
+
+class _OfferImageGallery extends StatefulWidget {
+  const _OfferImageGallery({required this.imageUrls});
+
+  final List<String> imageUrls;
+
+  @override
+  State<_OfferImageGallery> createState() => _OfferImageGalleryState();
+}
+
+class _OfferImageGalleryState extends State<_OfferImageGallery> {
+  int _selectedIndex = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    final urls = widget.imageUrls;
+    if (urls.isEmpty) {
+      return Container(
+        decoration: BoxDecoration(
+          color: lime,
+          borderRadius: BorderRadius.circular(16),
+        ),
+        child: const Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.image_outlined, size: 72, color: green),
+              SizedBox(height: 8),
+              Text('El publicador no añadió imágenes'),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final selected = _selectedIndex.clamp(0, urls.length - 1);
+    return Column(
+      children: [
+        Expanded(
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(16),
+            child: SizedBox.expand(
+              child: Image.network(
+                urls[selected],
+                fit: BoxFit.contain,
+                errorBuilder: (_, _, _) => const Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.broken_image_outlined, size: 64),
+                      SizedBox(height: 8),
+                      Text('No se pudo cargar esta imagen.'),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+        if (urls.length > 1) ...[
+          const SizedBox(height: 12),
+          SizedBox(
+            height: 72,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: urls.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 8),
+              itemBuilder: (context, index) => InkWell(
+                onTap: () => setState(() => _selectedIndex = index),
+                borderRadius: BorderRadius.circular(8),
+                child: Container(
+                  width: 82,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                      color: selected == index ? green : Colors.transparent,
+                      width: 2,
+                    ),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: Image.network(
+                    urls[index],
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, _, _) =>
+                        const Icon(Icons.broken_image_outlined),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class _ApproximateLocationPicker extends StatefulWidget {
+  const _ApproximateLocationPicker({this.initialLocation});
+
+  final GeoPoint? initialLocation;
+
+  @override
+  State<_ApproximateLocationPicker> createState() =>
+      _ApproximateLocationPickerState();
+}
+
+class _ApproximateLocationPickerState
+    extends State<_ApproximateLocationPicker> {
+  final _mapController = MapController();
+  LatLng? _selectedLocation;
+  bool _locating = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final initial = widget.initialLocation;
+    if (initial != null) {
+      _selectedLocation = LatLng(initial.latitude, initial.longitude);
+    }
+  }
+
+  @override
+  void dispose() {
+    _mapController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _useDeviceLocation() async {
+    setState(() => _locating = true);
+    try {
+      if (!await Geolocator.isLocationServiceEnabled()) {
+        throw Exception('Activa la ubicación del dispositivo para continuar.');
+      }
+
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        throw Exception('No se concedió permiso para usar la ubicación.');
+      }
+
+      final position = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.low,
+        ),
+      );
+      final approximate = LatLng(
+        _roundCoordinate(position.latitude),
+        _roundCoordinate(position.longitude),
+      );
+      if (!mounted) return;
+      setState(() => _selectedLocation = approximate);
+      _mapController.move(approximate, 13);
+    } on Exception catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(error.toString().replaceFirst('Exception: ', '')),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _locating = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final size = MediaQuery.sizeOf(context);
+    final initialCenter = _selectedLocation ?? const LatLng(19.4326, -99.1332);
+    return Dialog(
+      child: SizedBox(
+        width: min(size.width - 40, 760),
+        height: min(size.height - 60, 700),
+        child: Padding(
+          padding: const EdgeInsets.all(18),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Ubicación aproximada',
+                style: Theme.of(context).textTheme.titleLarge,
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'La ubicación se redondeará antes de guardarse. Toca el mapa '
+                'para ajustar el punto aproximado.',
+              ),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: _locating ? null : _useDeviceLocation,
+                  icon: _locating
+                      ? const SizedBox.square(
+                          dimension: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.my_location),
+                  label: const Text('Centrar en mi ubicación'),
+                ),
+              ),
+              Expanded(
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: FlutterMap(
+                    mapController: _mapController,
+                    options: MapOptions(
+                      initialCenter: initialCenter,
+                      initialZoom: 12,
+                      onTap: (_, point) {
+                        setState(
+                          () => _selectedLocation = LatLng(
+                            _roundCoordinate(point.latitude),
+                            _roundCoordinate(point.longitude),
+                          ),
+                        );
+                      },
+                    ),
+                    children: [
+                      _openStreetMapTileLayer,
+                      if (_selectedLocation case final location?)
+                        MarkerLayer(
+                          markers: [
+                            Marker(
+                              point: location,
+                              width: 44,
+                              height: 48,
+                              child: const Icon(
+                                Icons.location_pin,
+                                color: Colors.red,
+                                size: 44,
+                              ),
+                            ),
+                          ],
+                        ),
+                      _openStreetMapAttribution,
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: const Text('Cancelar'),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton(
+                    onPressed: _selectedLocation == null
+                        ? null
+                        : () => Navigator.pop(context, _selectedLocation),
+                    child: const Text('Usar esta zona'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+final _openStreetMapTileLayer = TileLayer(
+  urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+  userAgentPackageName: 'mx.agape.agape_flutter',
+);
+
+final _openStreetMapAttribution = RichAttributionWidget(
+  attributions: [TextSourceAttribution('© OpenStreetMap contributors')],
+);
+
+class _ApproximateLocationMap extends StatelessWidget {
+  const _ApproximateLocationMap({required this.location});
+
+  final GeoPoint? location;
+
+  @override
+  Widget build(BuildContext context) {
+    final point = location;
+    if (point == null) {
+      return const Card(
+        child: Padding(
+          padding: EdgeInsets.all(18),
+          child: Row(
+            children: [
+              Icon(Icons.location_off_outlined, color: green),
+              SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'El publicador no compartió su ubicación aproximada.',
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final center = LatLng(point.latitude, point.longitude);
+    return SizedBox(
+      height: 280,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(14),
+        child: FlutterMap(
+          options: MapOptions(initialCenter: center, initialZoom: 14),
+          children: [
+            _openStreetMapTileLayer,
+            MarkerLayer(
+              markers: [
+                Marker(
+                  point: center,
+                  width: 44,
+                  height: 48,
+                  child: const Icon(
+                    Icons.location_pin,
+                    color: Colors.red,
+                    size: 44,
+                  ),
+                ),
+              ],
+            ),
+            _openStreetMapAttribution,
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 class WithdrawalsPage extends StatelessWidget {
@@ -2159,7 +2741,7 @@ class WithdrawalsPage extends StatelessWidget {
       ),
     );
     controller.dispose();
-    if (code == null) return;
+    if (code == null || !context.mounted) return;
     try {
       await onDeliver(operation, code);
       if (context.mounted) {
@@ -2179,6 +2761,519 @@ class WithdrawalsPage extends StatelessWidget {
         );
       }
     }
+  }
+}
+
+class _ChatInboxPage extends StatelessWidget {
+  const _ChatInboxPage({required this.onDeliver, this.readOnlyPreview = false});
+
+  final Future<void> Function(Operation, String) onDeliver;
+  final bool readOnlyPreview;
+
+  @override
+  Widget build(BuildContext context) {
+    if (readOnlyPreview) {
+      return const Center(
+        child: Text('Los mensajes no se muestran en la vista previa.'),
+      );
+    }
+
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) {
+      return const Center(child: Text('Inicia sesión para ver tus chats.'));
+    }
+
+    final chats = FirebaseFirestore.instance
+        .collection('chats')
+        .where('participantUids', arrayContains: user.uid)
+        .snapshots();
+
+    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      stream: chats,
+      builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Text('No se pudieron cargar los chats: ${snapshot.error}'),
+            ),
+          );
+        }
+        if (!snapshot.hasData) {
+          return const Center(child: CircularProgressIndicator());
+        }
+
+        final conversations = snapshot.data!.docs.toList()
+          ..sort((left, right) {
+            final leftTime = left.data()['updatedAt'] as Timestamp?;
+            final rightTime = right.data()['updatedAt'] as Timestamp?;
+            return (rightTime?.millisecondsSinceEpoch ?? 0).compareTo(
+              leftTime?.millisecondsSinceEpoch ?? 0,
+            );
+          });
+
+        return ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            Text(
+              'Mensajes',
+              style: Theme.of(context).textTheme.headlineSmall
+                  ?.copyWith(color: green, fontWeight: FontWeight.w800),
+            ),
+            const SizedBox(height: 12),
+            if (conversations.isEmpty)
+              const Card(
+                child: Padding(
+                  padding: EdgeInsets.all(24),
+                  child: Text(
+                    'Aún no tienes conversaciones. Puedes contactar al '
+                    'publicador desde una publicación.',
+                  ),
+                ),
+              ),
+            ...conversations.map((chat) {
+              final data = chat.data();
+              final isBuyer = data['buyerUid'] == user.uid;
+              final contactName = isBuyer
+                  ? data['sellerName'] as String? ?? 'Publicador'
+                  : data['buyerName'] as String? ?? 'Usuario';
+              final lastMessage = data['lastMessage'] as String? ?? '';
+              return Card(
+                child: ListTile(
+                  leading: CircleAvatar(
+                    backgroundColor: lime,
+                    foregroundColor: green,
+                    child: const Icon(Icons.chat_bubble_outline),
+                  ),
+                  title: Text(contactName),
+                  subtitle: Text(
+                    '${data['offerName'] ?? 'Publicación'}'
+                    '${lastMessage.isNotEmpty ? ' · $lastMessage' : ' · Iniciar conversación'}',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) =>
+                          _ChatPage(chatId: chat.id, onDeliver: onDeliver),
+                    ),
+                  ),
+                ),
+              );
+            }),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _ChatPage extends StatefulWidget {
+  const _ChatPage({required this.chatId, required this.onDeliver});
+
+  final String chatId;
+  final Future<void> Function(Operation, String) onDeliver;
+
+  @override
+  State<_ChatPage> createState() => _ChatPageState();
+}
+
+class _ChatPageState extends State<_ChatPage> {
+  final _messageController = TextEditingController();
+  bool _sending = false;
+  bool _confirmingDelivery = false;
+
+  @override
+  void dispose() {
+    _messageController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _sendMessage() async {
+    final user = FirebaseAuth.instance.currentUser;
+    final text = _messageController.text.trim();
+    if (_sending || user == null || text.isEmpty || text.length > 2000) return;
+
+    setState(() => _sending = true);
+    final firestore = FirebaseFirestore.instance;
+    final chatRef = firestore.collection('chats').doc(widget.chatId);
+    final messageRef = chatRef.collection('messages').doc();
+    try {
+      await firestore.runTransaction((transaction) async {
+        final chatSnapshot = await transaction.get(chatRef);
+        final data = chatSnapshot.data();
+        final participants = List<String>.from(
+          data?['participantUids'] as List? ?? const [],
+        );
+        if (!chatSnapshot.exists || !participants.contains(user.uid)) {
+          throw FirebaseException(
+            plugin: 'cloud_firestore',
+            code: 'permission-denied',
+            message: 'No tienes acceso a esta conversación.',
+          );
+        }
+
+        transaction.set(messageRef, {
+          'senderUid': user.uid,
+          'text': text,
+          'createdAt': FieldValue.serverTimestamp(),
+        });
+        transaction.update(chatRef, {
+          'lastMessage': text,
+          'lastMessageBy': user.uid,
+          'lastMessageId': messageRef.id,
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+      });
+      _messageController.clear();
+    } on FirebaseException catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(error.message ?? 'No se pudo enviar.')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  Future<void> _confirmDelivery(Operation operation) async {
+    final controller = TextEditingController();
+    final code = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Confirmar entrega'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          keyboardType: TextInputType.number,
+          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+          maxLength: 6,
+          decoration: const InputDecoration(labelText: 'Código de 6 dígitos'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, controller.text.trim()),
+            child: const Text('Confirmar'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (!mounted || code == null) return;
+    if (!RegExp(r'^\d{6}$').hasMatch(code)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Ingresa el código completo de 6 dígitos.'),
+        ),
+      );
+      return;
+    }
+
+    setState(() => _confirmingDelivery = true);
+    try {
+      await widget.onDeliver(operation, code);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Entrega confirmada. La publicación se cerró.'),
+          ),
+        );
+      }
+    } on FirebaseException catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(error.message ?? 'No se pudo confirmar.')),
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('No se pudo confirmar la entrega: $error')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _confirmingDelivery = false);
+    }
+  }
+
+  Widget _donationDeliveryPanel(
+    Map<String, dynamic> chatData,
+    String? userUid,
+  ) {
+    final offerId = chatData['offerId'];
+    if (userUid == null || offerId is! String || offerId.isEmpty) {
+      return const SizedBox.shrink();
+    }
+
+    final firestore = FirebaseFirestore.instance;
+    return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+      stream: firestore.collection('offers').doc(offerId).snapshots(),
+      builder: (context, offerSnapshot) {
+        if (offerSnapshot.hasError) {
+          return _deliveryPanelMessage(
+            'No se pudo consultar el estado de la publicación.',
+          );
+        }
+        final operationId =
+            offerSnapshot.data?.data()?['operationId'] as String?;
+        if (operationId == null || operationId.isEmpty) {
+          return const SizedBox.shrink();
+        }
+
+        return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+          stream: firestore
+              .collection('operations')
+              .doc(operationId)
+              .snapshots(),
+          builder: (context, operationSnapshot) {
+            if (operationSnapshot.hasError) {
+              return _deliveryPanelMessage(
+                'No se pudo consultar el código de entrega.',
+              );
+            }
+            final operationData = operationSnapshot.data?.data();
+            if (operationData == null ||
+                operationData['kind'] != 'donation' ||
+                !['pending', 'delivered'].contains(operationData['status']) ||
+                operationData['requesterUid'] != chatData['buyerUid'] ||
+                operationData['publisherUid'] != chatData['sellerUid']) {
+              return const SizedBox.shrink();
+            }
+
+            final isRequester = userUid == operationData['requesterUid'];
+            final isPublisher = userUid == operationData['publisherUid'];
+            if (!isRequester && !isPublisher) {
+              return const SizedBox.shrink();
+            }
+
+            if (operationData['status'] == 'delivered') {
+              return _deliveryPanelMessage(
+                'Entrega confirmada. La publicación se cerró.',
+                icon: Icons.check_circle_outline,
+              );
+            }
+
+            if (isRequester) {
+              return Card(
+                margin: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.key_outlined, color: green),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Código de entrega',
+                              style: TextStyle(fontWeight: FontWeight.w700),
+                            ),
+                            Text(
+                              'Compártelo con quien publicó al recibir la donación.',
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      SelectableText(
+                        operationData['code'] as String? ?? '',
+                        style: const TextStyle(
+                          color: green,
+                          fontSize: 22,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: 3,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }
+
+            final operation = Operation.fromJson({
+              ...operationData,
+              'id': operationSnapshot.data!.id,
+            });
+            return Card(
+              margin: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+              child: ListTile(
+                leading: const Icon(Icons.verified_outlined, color: green),
+                title: const Text('Confirma la entrega'),
+                subtitle: const Text(
+                  'Ingresa el código de 6 dígitos que te proporcione quien '
+                  'reclamó la donación.',
+                ),
+                trailing: FilledButton(
+                  onPressed: _confirmingDelivery
+                      ? null
+                      : () => _confirmDelivery(operation),
+                  child: const Text('Verificar'),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _deliveryPanelMessage(String message, {IconData? icon}) => Card(
+    margin: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+    child: ListTile(
+      leading: Icon(icon ?? Icons.error_outline, color: green),
+      title: Text(message),
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final chatRef = FirebaseFirestore.instance
+        .collection('chats')
+        .doc(widget.chatId);
+    final user = FirebaseAuth.instance.currentUser;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+          stream: chatRef.snapshots(),
+          builder: (context, snapshot) {
+            final data = snapshot.data?.data();
+            if (data == null || user == null) {
+              return const Text('Conversación');
+            }
+            final peerName = data['buyerUid'] == user.uid
+                ? data['sellerName'] as String? ?? 'Publicador'
+                : data['buyerName'] as String? ?? 'Usuario';
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(peerName),
+                Text(
+                  data['offerName'] as String? ?? 'Publicación',
+                  style: Theme.of(context).textTheme.labelSmall,
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+      body: Column(
+        children: [
+          StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+            stream: chatRef.snapshots(),
+            builder: (context, snapshot) {
+              final chatData = snapshot.data?.data();
+              if (chatData == null) return const SizedBox.shrink();
+              return _donationDeliveryPanel(chatData, user?.uid);
+            },
+          ),
+          Expanded(
+            child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+              stream: chatRef
+                  .collection('messages')
+                  .orderBy('createdAt', descending: true)
+                  .limit(100)
+                  .snapshots(),
+              builder: (context, snapshot) {
+                if (snapshot.hasError) {
+                  return Center(
+                    child: Text(
+                      'No se pudo cargar la conversación: ${snapshot.error}',
+                    ),
+                  );
+                }
+                if (!snapshot.hasData) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                final messages = snapshot.data!.docs;
+                if (messages.isEmpty) {
+                  return const Center(
+                    child: Text(
+                      'Envía un mensaje para iniciar la conversación.',
+                    ),
+                  );
+                }
+
+                return ListView.builder(
+                  reverse: true,
+                  padding: const EdgeInsets.all(16),
+                  itemCount: messages.length,
+                  itemBuilder: (context, index) {
+                    final data = messages[index].data();
+                    final isMine = data['senderUid'] == user?.uid;
+                    return Align(
+                      alignment: isMine
+                          ? Alignment.centerRight
+                          : Alignment.centerLeft,
+                      child: Container(
+                        constraints: BoxConstraints(
+                          maxWidth: MediaQuery.sizeOf(context).width * 0.72,
+                        ),
+                        margin: const EdgeInsets.only(bottom: 10),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 10,
+                        ),
+                        decoration: BoxDecoration(
+                          color: isMine ? lime : Colors.white,
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Text(data['text'] as String? ?? ''),
+                      ),
+                    );
+                  },
+                );
+              },
+            ),
+          ),
+          SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _messageController,
+                      minLines: 1,
+                      maxLines: 4,
+                      maxLength: 2000,
+                      textInputAction: TextInputAction.send,
+                      onSubmitted: (_) => _sendMessage(),
+                      decoration: const InputDecoration(
+                        hintText: 'Escribe un mensaje',
+                        counterText: '',
+                        filled: true,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  IconButton.filled(
+                    onPressed: _sending ? null : _sendMessage,
+                    icon: _sending
+                        ? const SizedBox.square(
+                            dimension: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.send),
+                    tooltip: 'Enviar mensaje',
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }
 
@@ -2847,6 +3942,8 @@ class _AdminShellState extends State<AdminShell> {
           required double price,
           required double original,
           required String status,
+          required List<String> imageUrls,
+          required GeoPoint? approximateLocation,
         }) async => _notifyPreviewReadOnly(),
         onAddReport: ({
           required String offerId,
@@ -2854,6 +3951,7 @@ class _AdminShellState extends State<AdminShell> {
           required String evidence,
         }) async => _notifyPreviewReadOnly(),
         onClosePublication: (_) async => _notifyPreviewReadOnly(),
+        onStartChat: (_) async => _notifyPreviewReadOnly(),
         onLogout: _notifyPreviewReadOnly,
         readOnlyPreview: true,
         onExitPreview: () => setState(() {
@@ -3191,7 +4289,11 @@ class _AppShellState extends State<AppShell> {
     final firestore = FirebaseFirestore.instance;
     final offerRef = firestore.collection('offers').doc(offer.id);
     final operationRef = firestore.collection('operations').doc();
+    final chatRef = firestore
+        .collection('chats')
+        .doc('${offer.id}_${user.uid}');
     final code = (100000 + Random.secure().nextInt(900000)).toString();
+    var claimedDonation = false;
     await firestore.runTransaction((transaction) async {
       final snapshot = await transaction.get(offerRef);
       final data = snapshot.data();
@@ -3206,6 +4308,26 @@ class _AppShellState extends State<AppShell> {
       }
 
       final kind = data['status'] as String;
+      final publisherUid = data['ownerUid'] as String;
+      final publisherName = data['merchant'] as String? ?? offer.merchant;
+      DocumentSnapshot<Map<String, dynamic>>? chatSnapshot;
+      if (kind == 'donation') {
+        chatSnapshot = await transaction.get(chatRef);
+      }
+
+      if (chatSnapshot?.exists == true) {
+        final chat = chatSnapshot!.data();
+        if (chat?['offerId'] != offer.id ||
+            chat?['buyerUid'] != user.uid ||
+            chat?['sellerUid'] != publisherUid) {
+          throw FirebaseException(
+            plugin: 'cloud_firestore',
+            code: 'chat-conflict',
+            message: 'No se pudo abrir la conversación de esta publicación.',
+          );
+        }
+      }
+
       transaction.update(offerRef, {
         'status': kind == 'sale' ? 'reserved' : 'claimed',
         'reservedBy': user.uid,
@@ -3220,12 +4342,37 @@ class _AppShellState extends State<AppShell> {
         'status': 'pending',
         'requesterUid': user.uid,
         'requesterName': _profileName,
-        'publisherUid': data['ownerUid'],
-        'publisherName': data['merchant'],
+        'publisherUid': publisherUid,
+        'publisherName': publisherName,
         'createdAt': FieldValue.serverTimestamp(),
         'updatedAt': FieldValue.serverTimestamp(),
       });
+      if (kind == 'donation') {
+        if (chatSnapshot?.exists != true) {
+          transaction.set(
+            chatRef,
+            _newChatData(
+              offer: offer,
+              buyerUid: user.uid,
+              sellerUid: publisherUid,
+              buyerName: _profileName,
+              sellerName: publisherName,
+            ),
+          );
+        }
+        claimedDonation = true;
+      }
     });
+
+    if (claimedDonation && mounted) {
+      unawaited(
+        Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => _ChatPage(chatId: chatRef.id, onDeliver: deliver),
+          ),
+        ),
+      );
+    }
   }
 
   Future<void> deliver(Operation operation, String code) async {
@@ -3279,6 +4426,8 @@ class _AppShellState extends State<AppShell> {
     required double price,
     required double original,
     required String status,
+    required List<String> imageUrls,
+    required GeoPoint? approximateLocation,
   }) async {
     final user = FirebaseAuth.instance.currentUser;
     final currentRole = role;
@@ -3303,7 +4452,7 @@ class _AppShellState extends State<AppShell> {
         currentRole == UserRole.usuario || currentRole == UserRole.banco
         ? 'donation'
         : status;
-    await FirebaseFirestore.instance.collection('offers').add({
+    final offerData = <String, dynamic>{
       'name': name,
       'merchant': publisherName,
       'category': category,
@@ -3315,6 +4464,7 @@ class _AppShellState extends State<AppShell> {
       'price': actualStatus == 'sale' ? price : 0,
       'original': actualStatus == 'sale' ? original : 0,
       'status': actualStatus,
+      'imageUrls': imageUrls,
       'categoryCode': category == 'Panadería'
           ? 0
           : category == 'Comida preparada'
@@ -3333,7 +4483,75 @@ class _AppShellState extends State<AppShell> {
           },
       'createdAt': FieldValue.serverTimestamp(),
       'updatedAt': FieldValue.serverTimestamp(),
+    };
+    if (approximateLocation != null) {
+      offerData['approximateLocation'] = approximateLocation;
+    }
+    await FirebaseFirestore.instance.collection('offers').add(offerData);
+  }
+
+  Future<void> startChat(Offer offer) async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null || offer.ownerUid.isEmpty || offer.ownerUid == user.uid) {
+      throw FirebaseException(
+        plugin: 'cloud_firestore',
+        code: 'permission-denied',
+        message: 'No puedes iniciar un chat con esta publicación.',
+      );
+    }
+
+    final firestore = FirebaseFirestore.instance;
+    final offerRef = firestore.collection('offers').doc(offer.id);
+    final chatRef = firestore
+        .collection('chats')
+        .doc('${offer.id}_${user.uid}');
+    await firestore.runTransaction((transaction) async {
+      final offerSnapshot = await transaction.get(offerRef);
+      final chatSnapshot = await transaction.get(chatRef);
+      final latestOffer = offerSnapshot.data();
+      if (!offerSnapshot.exists ||
+          latestOffer == null ||
+          latestOffer['ownerUid'] != offer.ownerUid ||
+          !['sale', 'donation'].contains(latestOffer['status'])) {
+        throw FirebaseException(
+          plugin: 'cloud_firestore',
+          code: 'offer-unavailable',
+          message: 'Esta publicación ya no está disponible.',
+        );
+      }
+
+      if (chatSnapshot.exists) {
+        final chat = chatSnapshot.data();
+        if (chat?['buyerUid'] != user.uid ||
+            chat?['sellerUid'] != offer.ownerUid ||
+            chat?['offerId'] != offer.id) {
+          throw FirebaseException(
+            plugin: 'cloud_firestore',
+            code: 'chat-conflict',
+            message: 'No se pudo abrir esta conversación.',
+          );
+        }
+        return;
+      }
+
+      transaction.set(
+        chatRef,
+        _newChatData(
+          offer: offer,
+          buyerUid: user.uid,
+          sellerUid: offer.ownerUid,
+          buyerName: _profileName,
+          sellerName: offer.merchant,
+        ),
+      );
     });
+
+    if (!mounted) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => _ChatPage(chatId: chatRef.id, onDeliver: deliver),
+      ),
+    );
   }
 
   Future<void> addReport({
@@ -3577,6 +4795,7 @@ class _AppShellState extends State<AppShell> {
       onAddPublication: addPublication,
       onAddReport: addReport,
       onClosePublication: closePublication,
+      onStartChat: startChat,
       onLogout: _logout,
     );
   }

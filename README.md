@@ -21,6 +21,17 @@ Para probar la vista móvil web:
 http://localhost:8080/?mode=mobile
 ```
 
+## Compilar APK Android en GitHub
+
+El workflow **Build Android APK** compila la aplicación sin Android Studio.
+Se ejecuta en cada push o pull request a `main`, o manualmente desde
+**Actions → Build Android APK → Run workflow**.
+
+Al terminar correctamente, descarga el artefacto **agape-android-apk** desde
+la ejecución del workflow y extrae `app-release.apk`. El APK de release se
+firma con la clave de depuración configurada actualmente en Gradle; sirve para
+instalar y probar, pero no es una firma de publicación para Google Play.
+
 ## Firebase
 
 El proyecto utiliza Firebase Authentication y Cloud Firestore.
@@ -104,3 +115,37 @@ npm run test:rules
 ```
 
 No se ejecutan ni despliegan Cloud Functions en este flujo.
+
+### Publicaciones, mapas y mensajes
+
+Al abrir una publicación se muestra su ficha completa, con galería de imágenes,
+datos del alimento y un mapa de la zona aproximada del publicador. El mapa usa
+teselas de OpenStreetMap y requiere Internet; la atribución se muestra en el
+mapa. La ubicación es opcional: se puede elegir en el mapa o centrar con el
+dispositivo, y se redondea antes de guardarse. Android/iOS solicitan permiso de
+ubicación solo al elegir centrar con el dispositivo.
+
+En el prototipo, las publicaciones muestran un placeholder de imagen; la carga
+de imágenes queda desactivada. El peso aproximado es opcional; si se captura,
+debe ser un valor numérico en kg.
+
+Los usuarios públicos pueden iniciar una conversación con quien publicó un
+alimento y continuarla desde la pestaña **Chats**. Los mensajes y la bandeja
+usan Cloud Firestore; las reglas limitan cada conversación a la persona
+interesada y al publicador, y la vista previa administrativa no permite leer
+mensajes. Al reclamar una donación se crea la conversación junto con el retiro
+y se abre automáticamente. Quien reclama recibe en el chat el código de seis
+dígitos; quien publicó puede verificarlo desde ahí. Si coincide, el retiro se
+marca como entregado y la publicación queda cerrada. Para que chat y ubicación
+funcionen en Firebase, despliega las reglas actualizadas:
+
+```bash
+firebase deploy --only firestore:rules
+```
+
+El chat básico no requiere Cloud Functions ni una actualización a Blaze: en
+Spark queda sujeto a las cuotas gratuitas vigentes de Firestore (incluidas las
+lecturas, escrituras, almacenamiento y transferencia). Revisa las cuotas del
+proyecto en Firebase; si se agotan, el servicio puede dejar de funcionar hasta
+el siguiente ciclo. Los límites de Spark y las condiciones de Firebase pueden
+cambiar.
