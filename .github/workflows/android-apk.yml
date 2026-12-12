@@ -32,6 +32,18 @@ jobs:
           channel: stable
           cache: true
 
+      - name: Configure Firebase
+        env:
+          FIREBASE_OPTIONS_DART: ${{ secrets.FIREBASE_OPTIONS_DART }}
+          FIREBASE_ANDROID_GOOGLE_SERVICES_JSON: ${{ secrets.FIREBASE_ANDROID_GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -z "$FIREBASE_OPTIONS_DART" ] || [ -z "$FIREBASE_ANDROID_GOOGLE_SERVICES_JSON" ]; then
+            echo "::error::Configure FIREBASE_OPTIONS_DART and FIREBASE_ANDROID_GOOGLE_SERVICES_JSON repository secrets."
+            exit 1
+          fi
+          printf '%s' "$FIREBASE_OPTIONS_DART" > lib/firebase_options.dart
+          printf '%s' "$FIREBASE_ANDROID_GOOGLE_SERVICES_JSON" > android/app/google-services.json
+
       - name: Install Flutter dependencies
         run: flutter pub get
 
